@@ -16,6 +16,7 @@ import {
   SectionHeader,
 } from "@/components/ui/primitives";
 import { apiFetch } from "@/services/api";
+import { useToast } from "@/components/ui/ToastProvider";
 import { AgentHealthTelemetry, ExternalAgent, GatewayActionTrace } from "@/types";
 
 export default function ConnectedAgentDetailPage({
@@ -26,6 +27,7 @@ export default function ConnectedAgentDetailPage({
   const { id } = use(params);
   const [confirmMode, setConfirmMode] = useState<"rotate" | "revoke" | null>(null);
   const [newKey, setNewKey] = useState<string | null>(null);
+  const { toast } = useToast();
 
   const agentQuery = useQuery<ExternalAgent>({
     queryKey: ["agent-detail", id],
@@ -56,7 +58,14 @@ export default function ConnectedAgentDetailPage({
       if (res.api_key) setNewKey(res.api_key);
       setConfirmMode(null);
       agentQuery.refetch();
+      toast({
+        title: "API credential rotated",
+        description: "Previous API key invalidated immediately.",
+        kind: "success",
+      });
     },
+    onError: (err: Error) =>
+      toast({ title: "Key rotation failed", description: err.message, kind: "error" }),
   });
 
   const revokeMutation = useMutation({
@@ -67,7 +76,14 @@ export default function ConnectedAgentDetailPage({
     onSuccess: () => {
       setConfirmMode(null);
       agentQuery.refetch();
+      toast({
+        title: "Agent credential revoked",
+        description: "Gateway calls from this agent are now rejected.",
+        kind: "info",
+      });
     },
+    onError: (err: Error) =>
+      toast({ title: "Revocation failed", description: err.message, kind: "error" }),
   });
 
   const agent = agentQuery.data;
@@ -264,7 +280,7 @@ export default function ConnectedAgentDetailPage({
                         <td className="px-5 py-2 font-mono text-[11px]">
                           <Link
                             href={`/traces?action=${act.action_code}`}
-                            className="text-[#2563EB] hover:underline"
+                            className="text-[#C62828] hover:underline dark:text-[#f87171]"
                           >
                             {act.action_code}
                           </Link>

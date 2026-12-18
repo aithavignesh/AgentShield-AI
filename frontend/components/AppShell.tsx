@@ -59,29 +59,29 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { href: "/dashboard", label: "Overview", section: "Operations", icon: LayoutDashboard },
       { href: "/integrations", label: "Agent Integrations", section: "Operations", icon: Plug },
-      { href: "/connected-agents", label: "Connected Agents", section: "Operations", icon: Cpu },
-      { href: "/live-monitor", label: "Live Monitoring", section: "Operations", icon: Radio },
+      { href: "/connected-agents", label: "AI Agents", section: "Operations", icon: Cpu },
+      { href: "/live-monitor", label: "Security Monitoring", section: "Operations", icon: Radio },
       { href: "/traces", label: "Execution Traces", section: "Operations", icon: Activity },
       { href: "/incidents", label: "Security Incidents", section: "Operations", icon: Siren },
     ],
   },
   {
-    title: "Governance & Security",
+    title: "Governance & Policy",
     items: [
       { href: "/tool-inventory", label: "Tool Inventory", section: "Governance", icon: Wrench },
-      { href: "/policies", label: "Security Policies", section: "Governance", icon: Sliders },
-      { href: "/approvals", label: "Approval Center", section: "Governance", icon: CheckSquare },
-      { href: "/provenance", label: "Provenance Explorer", section: "Governance", icon: GitBranch },
-      { href: "/audit", label: "Audit Logs", section: "Governance", icon: FileSearch },
+      { href: "/policies", label: "Policy Management", section: "Governance", icon: Sliders },
+      { href: "/approvals", label: "Human Approvals", section: "Governance", icon: CheckSquare },
+      { href: "/provenance", label: "Provenance", section: "Governance", icon: GitBranch },
+      { href: "/audit", label: "Audit & Reports", section: "Governance", icon: FileSearch },
     ],
   },
   {
     title: "Platform & Account",
     items: [
       { href: "/developer-portal", label: "Developer Portal", section: "Platform", icon: Code2 },
-      { href: "/connected-services", label: "Data Connectors", section: "Platform", icon: Link2 },
-      { href: "/playground", label: "Agent Playground", section: "Platform", icon: Bot },
-      { href: "/attack-lab", label: "Attack Simulation Lab", section: "Platform", icon: ShieldAlert },
+      { href: "/connected-services", label: "Connected Services", section: "Platform", icon: Link2 },
+      { href: "/playground", label: "Playground", section: "Platform", icon: Bot },
+      { href: "/attack-lab", label: "Attack Lab", section: "Platform", icon: ShieldAlert },
       { href: "/profile", label: "User Profile", section: "Account", icon: UserIcon },
       { href: "/settings", label: "Settings", section: "Account", icon: Settings },
     ],
@@ -105,7 +105,7 @@ export function AppShell({
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [dark, setDark] = useState(true);
+  const [dark, setDark] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -130,12 +130,12 @@ export function AppShell({
     if (savedCollapse === "true") setCollapsed(true);
 
     const savedTheme = localStorage.getItem("agentshield_theme");
-    if (savedTheme === "light") {
-      document.documentElement.classList.remove("dark");
-      setDark(false);
-    } else {
+    if (savedTheme === "dark") {
       document.documentElement.classList.add("dark");
       setDark(true);
+    } else {
+      document.documentElement.classList.remove("dark");
+      setDark(false);
     }
     setReady(true);
   }, [router]);
@@ -213,7 +213,7 @@ export function AppShell({
   if (!ready) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-canvas text-xs text-muted">
-        Initializing AgentShield Security Console...
+        Loading AgentShield Security Console...
       </div>
     );
   }
@@ -224,18 +224,17 @@ export function AppShell({
     <div className="flex min-h-screen bg-canvas text-foreground">
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/60 lg:hidden"
+          className="fixed inset-0 z-30 bg-black/40 lg:hidden"
           onClick={() => setMobileOpen(false)}
         />
       )}
 
-      {/* Enterprise Sidebar */}
+      {/* Clean White / Obsidian Collapsible Sidebar */}
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex flex-col border-r border-border bg-surface transition-all duration-150 lg:static ${
           collapsed ? "w-16" : "w-64"
         } ${mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}
       >
-        {/* Top Brand Row */}
         <div className="flex h-14 items-center justify-between border-b border-border px-3.5">
           <Link href="/dashboard" className="flex min-w-0 items-center">
             <AgentShieldLogo
@@ -254,22 +253,20 @@ export function AppShell({
           </button>
         </div>
 
-        {/* Workspace Selector Indicator */}
         {!collapsed && (
-          <div className="border-b border-border px-3.5 py-2">
+          <div className="border-b border-border px-3.5 py-2.5">
             <div className="flex items-center justify-between rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5 text-[11px]">
               <span className="flex items-center gap-1.5 font-medium text-foreground">
-                <Boxes className="h-3.5 w-3.5 text-[#17C8D4]" />
+                <Boxes className="h-3.5 w-3.5 text-[#C62828]" />
                 Default Workspace
               </span>
-              <span className="rounded bg-[#356DF3]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#356DF3] dark:text-[#60a5fa]">
-                v3.0
+              <span className="rounded bg-[#FEF2F2] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#991B1B] dark:bg-[#C62828]/20 dark:text-[#fca5a5]">
+                Gateway
               </span>
             </div>
           </div>
         )}
 
-        {/* Nav Groups */}
         <nav
           className="flex-1 space-y-5 overflow-y-auto px-2.5 py-3.5"
           aria-label="Main navigation"
@@ -277,7 +274,7 @@ export function AppShell({
           {NAV_GROUPS.map((group) => (
             <div key={group.title}>
               {!collapsed && (
-                <p className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-wider text-subtle">
+                <p className="mb-1.5 px-2.5 text-[10px] font-bold uppercase tracking-[0.14em] text-subtle">
                   {group.title}
                 </p>
               )}
@@ -295,14 +292,14 @@ export function AppShell({
                       title={collapsed ? item.label : undefined}
                       className={`group flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-all ${
                         active
-                          ? "bg-[#356DF3]/12 text-[#356DF3] shadow-[inset_2px_0_0_0_#356DF3] dark:bg-[#356DF3]/18 dark:text-[#60a5fa]"
+                          ? "bg-[#FEF2F2] font-semibold text-[#C62828] shadow-[inset_3px_0_0_0_#C62828] dark:bg-[#C62828]/16 dark:text-[#fca5a5]"
                           : "text-muted hover:bg-surface-subtle hover:text-foreground"
                       }`}
                     >
                       <Icon
                         className={`h-4 w-4 shrink-0 transition-colors ${
                           active
-                            ? "text-[#356DF3] dark:text-[#17C8D4]"
+                            ? "text-[#C62828] dark:text-[#f87171]"
                             : "text-subtle group-hover:text-foreground"
                         }`}
                       />
@@ -315,19 +312,18 @@ export function AppShell({
           ))}
         </nav>
 
-        {/* User Profile & Sidebar Footer */}
         <div className="border-t border-border p-2.5">
           {!collapsed && user && (
             <Link
               href="/profile"
               onClick={() => setMobileOpen(false)}
-              className="mb-2 block rounded-lg border border-border bg-surface-subtle px-2.5 py-2 transition-colors hover:border-[#356DF3]/40"
+              className="mb-2 block rounded-lg border border-border bg-surface-subtle px-2.5 py-2 transition-colors hover:border-[#C62828]/40"
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="truncate text-xs font-semibold text-foreground">
                   {user.full_name}
                 </p>
-                <span className="shrink-0 rounded bg-[#7957E8]/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#7957E8] dark:text-[#a78bfa]">
+                <span className="shrink-0 rounded bg-[#FEF2F2] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#991B1B] dark:bg-[#C62828]/20 dark:text-[#fca5a5]">
                   {user.role}
                 </span>
               </div>
@@ -340,7 +336,7 @@ export function AppShell({
               type="button"
               onClick={handleLogout}
               title="Sign Out"
-              className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-2 text-xs font-medium text-muted hover:bg-surface-subtle hover:text-foreground"
+              className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-xs font-medium text-muted hover:bg-surface-subtle hover:text-foreground"
             >
               <LogOut className="h-3.5 w-3.5 shrink-0" />
               {!collapsed && <span>Sign Out</span>}
@@ -350,7 +346,7 @@ export function AppShell({
               onClick={toggleCollapse}
               title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
               aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-muted hover:bg-surface-subtle hover:text-foreground lg:inline-flex"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-muted hover:bg-surface-subtle hover:text-foreground lg:inline-flex"
             >
               {collapsed ? (
                 <PanelLeftOpen className="h-3.5 w-3.5" />
@@ -364,13 +360,12 @@ export function AppShell({
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Utility Header */}
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-4 border-b border-border bg-surface/95 px-4 backdrop-blur lg:px-6">
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-4 border-b border-border bg-surface/95 px-4 backdrop-blur-sm lg:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border text-muted hover:bg-surface-subtle lg:hidden"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted hover:bg-surface-subtle lg:hidden"
               aria-label="Open navigation"
             >
               <Menu className="h-4 w-4" />
@@ -392,7 +387,6 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Quick Navigation Search */}
             <div className="relative hidden md:block">
               <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-subtle" />
               <input
@@ -403,10 +397,10 @@ export function AppShell({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Jump to page..."
                 aria-label="Jump to page"
-                className="h-8 w-44 rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground placeholder:text-subtle transition-all focus:w-60 focus:border-[#356DF3] focus:outline-none"
+                className="h-8 w-44 rounded-lg border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground placeholder:text-subtle transition-all focus:w-60 focus:border-[#C62828] focus:outline-none"
               />
               {searchFocused && searchResults.length > 0 && (
-                <div className="absolute right-0 mt-1.5 w-64 rounded-lg border border-border bg-surface py-1 shadow-xl">
+                <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-border bg-surface py-1 shadow-xl">
                   {searchResults.map((res) => (
                     <button
                       key={res.href}
@@ -425,7 +419,6 @@ export function AppShell({
               )}
             </div>
 
-            {/* Real Backend + Gateway Health Status Pill */}
             <Link
               href="/settings"
               title={
@@ -433,14 +426,14 @@ export function AppShell({
                   ? `API: ${backendHealthQuery.data.apiUrl} (${backendHealthQuery.data.latencyMs}ms)`
                   : "Backend Health"
               }
-              className="hidden items-center gap-1.5 rounded-md border border-border bg-surface-subtle px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-border-strong sm:inline-flex"
+              className="hidden items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-border-strong sm:inline-flex"
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   backendHealthQuery.data?.healthy && gatewayHealth.data?.status === "HEALTHY"
-                    ? "bg-[#16A34A]"
+                    ? "bg-[#15803D]"
                     : backendHealthQuery.data?.healthy === false || gatewayHealth.isError
-                      ? "bg-[#DC2626]"
+                      ? "bg-[#C62828]"
                       : "bg-[#D97706]"
                 }`}
               />
@@ -453,17 +446,16 @@ export function AppShell({
               </span>
             </Link>
 
-            {/* Notifications Bell Popover */}
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setNotifOpen((o) => !o)}
                 aria-label="Security notifications"
-                className="relative inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-surface-subtle text-muted hover:text-foreground"
+                className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-subtle text-muted hover:text-foreground"
               >
                 <Bell className="h-3.5 w-3.5" />
                 {notifications.length > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#356DF3] px-1 text-[9px] font-bold text-white">
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#C62828] px-1 text-[9px] font-bold text-white">
                     {notifications.length > 9 ? "9+" : notifications.length}
                   </span>
                 )}
@@ -478,12 +470,12 @@ export function AppShell({
                     <Link
                       href="/settings"
                       onClick={() => setNotifOpen(false)}
-                      className="text-[11px] font-medium text-[#356DF3] hover:underline"
+                      className="text-[11px] font-medium text-[#C62828] hover:underline"
                     >
                       Preferences
                     </Link>
                   </div>
-                  <div className="max-h-80 overflow-y-auto divide-y divide-border">
+                  <div className="max-h-80 divide-y divide-border overflow-y-auto">
                     {notifications.length === 0 ? (
                       <p className="px-4 py-6 text-center text-xs text-muted">
                         No active alerts matching your preferences.
@@ -513,20 +505,18 @@ export function AppShell({
               )}
             </div>
 
-            {/* Theme Toggle */}
             <button
               type="button"
               onClick={toggleTheme}
               title={dark ? "Switch to Light theme" : "Switch to Dark theme"}
               aria-label="Toggle color theme"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-surface-subtle text-muted hover:text-foreground"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-subtle text-muted hover:text-foreground"
             >
               {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
           </div>
         </header>
 
-        {/* Backend Unreachable Diagnostic Banner */}
         <BackendConnectivityBanner
           health={backendHealthQuery.data ?? null}
           checking={backendHealthQuery.isFetching}
@@ -536,11 +526,10 @@ export function AppShell({
           }}
         />
 
-        {/* Page Title Strip */}
-        <div className="border-b border-border bg-surface/60 px-4 py-4 lg:px-6">
+        <div className="border-b border-border bg-surface/80 px-4 py-4 lg:px-6">
           <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4">
             <div>
-              <h1 className="text-lg font-semibold tracking-tight text-foreground">
+              <h1 className="text-lg font-bold tracking-tight text-foreground">
                 {title}
               </h1>
               {subtitle && (
@@ -551,8 +540,7 @@ export function AppShell({
           </div>
         </div>
 
-        {/* Page Content */}
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 lg:px-6">
+        <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 overflow-x-hidden px-4 py-6 lg:px-6">
           {children}
         </main>
       </div>

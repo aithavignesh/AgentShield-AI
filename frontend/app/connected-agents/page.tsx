@@ -98,13 +98,13 @@ export default function ConnectedAgentsPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search by agent name, code, or tool..."
-              className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+              className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
             />
           </div>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+            className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
           >
             <option value="">All Statuses</option>
             <option value="ACTIVE">ACTIVE</option>
@@ -174,7 +174,7 @@ export default function ConnectedAgentsPage() {
                       <td className="px-5 py-2 text-right">
                         <Link
                           href={`/connected-agents/${agent.id}`}
-                          className="inline-flex items-center gap-1 font-medium text-[#2563EB] hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-[#C62828] hover:underline dark:text-[#f87171]"
                         >
                           Inspect
                           <ArrowRight className="h-3 w-3" />

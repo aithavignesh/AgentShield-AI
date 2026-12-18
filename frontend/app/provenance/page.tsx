@@ -57,7 +57,7 @@ function ProvenanceExplorerContent() {
               setSelectedNodeId(null);
             }}
             aria-label="Select session"
-            className="h-9 min-w-[220px] rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+            className="h-9 min-w-[220px] rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
           >
             {sessionsQuery.isLoading ? (
               <option value="">Loading sessions...</option>
@@ -103,13 +103,13 @@ function ProvenanceExplorerContent() {
                       onClick={() => setSelectedNodeId(node.id)}
                       className={`w-full rounded-md border p-3.5 text-left transition-colors ${
                         isSelected
-                          ? "border-[#2563EB] bg-[#2563EB]/5"
+                          ? "border-[#C62828] bg-[#C62828]/5"
                           : "border-border bg-surface-subtle hover:border-border-strong"
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <span className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#2563EB]">
+                          <span className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#C62828] dark:text-[#fca5a5]">
                             {node.source_type}
                           </span>
                           <span className="text-xs font-semibold text-foreground">
@@ -136,7 +136,7 @@ function ProvenanceExplorerContent() {
 
                       {incoming.length > 0 && (
                         <div className="mt-2 flex items-center gap-1 text-[11px] text-subtle">
-                          <ArrowRight className="h-3 w-3 text-[#2563EB]" />
+                          <ArrowRight className="h-3 w-3 text-[#C62828]" />
                           Derived from {incoming.length} parent source(s)
                         </div>
                       )}
@@ -161,7 +161,7 @@ function ProvenanceExplorerContent() {
                 </div>
                 <div>
                   <span className="text-muted">Source Type</span>
-                  <p className="font-mono text-[#2563EB]">
+                  <p className="font-mono text-[#C62828] dark:text-[#fca5a5]">
                     {selectedNode.source_type}
                   </p>
                 </div>
@@ -186,7 +186,7 @@ function ProvenanceExplorerContent() {
                 {selectedNode.source_url && (
                   <div>
                     <span className="text-muted">Source URL</span>
-                    <p className="truncate font-mono text-[11px] text-[#2563EB]">
+                    <p className="truncate font-mono text-[11px] text-[#C62828] dark:text-[#fca5a5]">
                       {selectedNode.source_url}
                     </p>
                   </div>

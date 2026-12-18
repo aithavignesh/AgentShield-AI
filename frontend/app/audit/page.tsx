@@ -113,7 +113,7 @@ function AuditLogsContent() {
                 setPage(0);
               }}
               placeholder="Search action code, event, explanation..."
-              className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+              className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
             />
           </div>
 
@@ -124,7 +124,7 @@ function AuditLogsContent() {
               setPage(0);
             }}
             aria-label="Filter by decision"
-            className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+            className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
           >
             <option value="">All Decisions</option>
             <option value="ALLOW">ALLOW</option>
@@ -139,7 +139,7 @@ function AuditLogsContent() {
               setPage(0);
             }}
             aria-label="Filter by tool"
-            className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+            className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
           >
             <option value="">All Tools</option>
             <option value="email">email</option>
@@ -157,7 +157,7 @@ function AuditLogsContent() {
               setPage(0);
             }}
             aria-label="From date"
-            className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+            className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
           />
 
           <input
@@ -168,7 +168,7 @@ function AuditLogsContent() {
               setPage(0);
             }}
             aria-label="To date"
-            className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+            className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
           />
         </div>
       </Card>

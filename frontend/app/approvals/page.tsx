@@ -13,9 +13,11 @@ import {
   RedactedText,
 } from "@/components/ui/primitives";
 import { apiFetch } from "@/services/api";
+import { useToast } from "@/components/ui/ToastProvider";
 import { ApprovalItem } from "@/types";
 
 export default function ApprovalsPage() {
+  const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [comments, setComments] = useState<Record<string, string>>({});
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
@@ -48,18 +50,22 @@ export default function ApprovalsPage() {
         body: JSON.stringify({ comment }),
       }),
     onSuccess: (_data, vars) => {
-      setBanner({
-        ok: true,
-        text:
-          vars.action === "approve"
-            ? "Action approved, payload hash verified, and executed in simulator."
-            : `Approval request ${vars.action}ed.`,
+      const msg =
+        vars.action === "approve"
+          ? "Action approved, payload hash verified, and executed in simulator."
+          : `Approval request ${vars.action}ed.`;
+      setBanner({ ok: true, text: msg });
+      toast({
+        title: `Approval ${vars.action}ed`,
+        description: msg,
+        kind: vars.action === "approve" ? "success" : "info",
       });
       setConfirmTarget(null);
       approvalsQuery.refetch();
     },
     onError: (err) => {
       setBanner({ ok: false, text: (err as Error).message });
+      toast({ title: "Decision failed", description: (err as Error).message, kind: "error" });
       setConfirmTarget(null);
     },
   });
@@ -76,9 +82,9 @@ export default function ApprovalsPage() {
               key={st || "ALL"}
               type="button"
               onClick={() => setStatusFilter(st)}
-              className={`h-8 rounded-md border px-3 text-xs font-medium ${
+              className={`h-8 rounded-md border px-3 text-xs font-medium transition-colors ${
                 statusFilter === st
-                  ? "border-[#2563EB]/40 bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60a5fa]"
+                  ? "border-[#C62828]/40 bg-[#C62828]/10 text-[#C62828] dark:text-[#fca5a5]"
                   : "border-border bg-surface text-muted hover:text-foreground"
               }`}
             >
@@ -116,7 +122,7 @@ export default function ApprovalsPage() {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-[#2563EB]">
+                    <span className="font-mono text-xs font-semibold text-[#C62828] dark:text-[#f87171]">
                       {item.action_code}
                     </span>
                     <span className="font-mono text-xs font-semibold text-foreground">
@@ -171,7 +177,7 @@ export default function ApprovalsPage() {
                         [item.id]: e.target.value,
                       }))
                     }
-                    className="h-9 flex-1 min-w-[220px] rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+                    className="h-9 flex-1 min-w-[220px] rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                   />
                   <Button
                     variant="success"

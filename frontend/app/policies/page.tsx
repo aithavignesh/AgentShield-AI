@@ -12,9 +12,11 @@ import {
   SectionHeader,
 } from "@/components/ui/primitives";
 import { apiFetch } from "@/services/api";
+import { useToast } from "@/components/ui/ToastProvider";
 import { PolicySimulateResult, SecurityPolicy } from "@/types";
 
 export default function PoliciesPage() {
+  const { toast } = useToast();
   const policiesQuery = useQuery<{ items: SecurityPolicy[] }>({
     queryKey: ["security-policies"],
     queryFn: () => apiFetch("/api/policies"),
@@ -112,10 +114,16 @@ export default function PoliciesPage() {
         ok: true,
         text: `Saved '${updated.name}' as v${updated.version}. Pending approvals under older policy versions will require re-approval.`,
       });
+      toast({
+        title: `Policy updated (v${updated.version})`,
+        description: `${updated.name} rules are now enforced.`,
+        kind: "success",
+      });
       policiesQuery.refetch();
     },
     onError: (err) => {
       setFeedback({ ok: false, text: (err as Error).message });
+      toast({ title: "Policy update failed", description: (err as Error).message, kind: "error" });
     },
   });
 
@@ -169,7 +177,7 @@ export default function PoliciesPage() {
                   type="text"
                   value={allowedTools}
                   onChange={(e) => setAllowedTools(e.target.value)}
-                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                 />
               </div>
 
@@ -182,7 +190,7 @@ export default function PoliciesPage() {
                   value={restrictedTools}
                   onChange={(e) => setRestrictedTools(e.target.value)}
                   placeholder="e.g. shell_exec"
-                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                 />
               </div>
 
@@ -194,7 +202,7 @@ export default function PoliciesPage() {
                   type="text"
                   value={allowedDestinations}
                   onChange={(e) => setAllowedDestinations(e.target.value)}
-                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                 />
               </div>
 
@@ -206,7 +214,7 @@ export default function PoliciesPage() {
                   type="text"
                   value={blockedOps}
                   onChange={(e) => setBlockedOps(e.target.value)}
-                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                 />
               </div>
 
@@ -218,7 +226,7 @@ export default function PoliciesPage() {
                   type="text"
                   value={approvalOps}
                   onChange={(e) => setApprovalOps(e.target.value)}
-                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                 />
               </div>
 
@@ -230,7 +238,7 @@ export default function PoliciesPage() {
                   type="text"
                   value={sensitiveClasses}
                   onChange={(e) => setSensitiveClasses(e.target.value)}
-                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                 />
               </div>
             </div>
@@ -241,7 +249,7 @@ export default function PoliciesPage() {
                   type="checkbox"
                   checked={blockUntrustedTransfer}
                   onChange={(e) => setBlockUntrustedTransfer(e.target.checked)}
-                  className="h-4 w-4 accent-[#2563EB]"
+                  className="h-4 w-4 accent-[#C62828]"
                 />
                 Block Untrusted External Transfers
               </label>
@@ -250,7 +258,7 @@ export default function PoliciesPage() {
                   type="checkbox"
                   checked={blockPromptInjection}
                   onChange={(e) => setBlockPromptInjection(e.target.checked)}
-                  className="h-4 w-4 accent-[#2563EB]"
+                  className="h-4 w-4 accent-[#C62828]"
                 />
                 Block Detected Prompt Injections
               </label>
@@ -259,7 +267,7 @@ export default function PoliciesPage() {
                   type="checkbox"
                   checked={failClosed}
                   onChange={(e) => setFailClosed(e.target.checked)}
-                  className="h-4 w-4 accent-[#2563EB]"
+                  className="h-4 w-4 accent-[#C62828]"
                 />
                 Fail-Closed on Analyzer Errors
               </label>
@@ -372,7 +380,7 @@ export default function PoliciesPage() {
                   {simulateMutation.data.triggered_rules.map((r) => (
                     <span
                       key={r}
-                      className="rounded border border-[#7957E8]/30 bg-[#7957E8]/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#7957E8] dark:text-[#a78bfa]"
+                      className="rounded border border-[#C62828]/30 bg-[#C62828]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#C62828] dark:text-[#fca5a5]"
                     >
                       Triggered: {r}
                     </span>

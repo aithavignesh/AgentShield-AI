@@ -45,7 +45,7 @@ const FRAMEWORKS: FrameworkSpec[] = [
     method: "pip install ./agentshield_sdk",
     description: "Drop-in typed Python runtime client with fail-closed HTTP enforcement and replay IDs.",
     docsAnchor: "python",
-    accent: "text-[#356DF3] bg-[#356DF3]/12",
+    accent: "text-[#C62828] bg-[#C62828]/10",
     icon: Terminal,
   },
   {
@@ -54,7 +54,7 @@ const FRAMEWORKS: FrameworkSpec[] = [
     method: "Node 18+ TypeScript / fetch adapter",
     description: "Lightweight TypeScript wrapper routing Node.js agent tool calls with HMAC signing.",
     docsAnchor: "nodejs",
-    accent: "text-[#16A34A] bg-[#16A34A]/12",
+    accent: "text-[#15803D] bg-[#15803D]/10",
     icon: Code2,
   },
   {
@@ -63,7 +63,7 @@ const FRAMEWORKS: FrameworkSpec[] = [
     method: "POST /api/v2/gateway/tool-call",
     description: "Direct HTTP/JSON proxy with X-Agent-API-Key, replay nonces, and optional HMAC signatures.",
     docsAnchor: "rest",
-    accent: "text-[#17C8D4] bg-[#17C8D4]/12",
+    accent: "text-[#17233B] dark:text-neutral-200 bg-surface-subtle",
     icon: Plug,
   },
   {
@@ -72,7 +72,7 @@ const FRAMEWORKS: FrameworkSpec[] = [
     method: "Model Context Protocol Gateway Proxy",
     description: "Route MCP tool-call invocations from IDE copilots through AgentShield enforcement.",
     docsAnchor: "mcp",
-    accent: "text-[#7957E8] bg-[#7957E8]/12",
+    accent: "text-[#C62828] bg-[#C62828]/10",
     icon: Blocks,
   },
   {
@@ -81,7 +81,7 @@ const FRAMEWORKS: FrameworkSpec[] = [
     method: "LangGraph ToolNode Interceptor",
     description: "Wrap LangGraph state nodes so tool execution halts automatically on BLOCK or REQUIRE_APPROVAL.",
     docsAnchor: "langgraph",
-    accent: "text-[#356DF3] bg-[#356DF3]/12",
+    accent: "text-[#991B1B] dark:text-[#fca5a5] bg-[#C62828]/10",
     icon: Boxes,
   },
   {
@@ -90,7 +90,7 @@ const FRAMEWORKS: FrameworkSpec[] = [
     method: "StructuredTool Gateway Wrapper",
     description: "Enforce runtime provenance and intent checks around any LangChain @tool wrapper.",
     docsAnchor: "langchain",
-    accent: "text-[#14B8A6] bg-[#14B8A6]/12",
+    accent: "text-[#15803D] bg-[#15803D]/10",
     icon: Wrench,
   },
   {
@@ -99,7 +99,7 @@ const FRAMEWORKS: FrameworkSpec[] = [
     method: "OpenAI-Compatible Function Proxy",
     description: "Submit tool_calls JSON arrays from any autonomous agent loop prior to dispatch.",
     docsAnchor: "rest",
-    accent: "text-[#D97706] bg-[#D97706]/12",
+    accent: "text-[#D97706] bg-[#D97706]/10",
     icon: Bot,
   },
   {
@@ -108,7 +108,7 @@ const FRAMEWORKS: FrameworkSpec[] = [
     method: "Registered Gateway Tool Adapter",
     description: "Bind allowlisted HTTP endpoints or internal services as gateway-mediated adapters.",
     docsAnchor: "rest",
-    accent: "text-[#7957E8] bg-[#7957E8]/12",
+    accent: "text-[#17233B] dark:text-neutral-200 bg-surface-subtle",
     icon: Cpu,
   },
 ];
@@ -297,13 +297,13 @@ export default function IntegrationsPage() {
       }
     >
       {/* Important Integration Boundary Banner */}
-      <div className="mb-5 rounded-xl border border-[#356DF3]/25 bg-[#356DF3]/8 px-4 py-3 text-xs text-foreground">
+      <div className="mb-5 rounded-xl border border-[#C62828]/25 bg-[#C62828]/6 px-4 py-3 text-xs text-foreground dark:bg-[#C62828]/10">
         <strong>Explicit Integration Notice:</strong> Issuing an API key registers an agent identity on the gateway—it does not automatically hook external AI applications unless your application routes its proposed tool calls through AgentShield before tool execution.
       </div>
 
       {/* 8-Step Guided Integration Wizard */}
       {wizardOpen && (
-        <Card className="mb-6 border-[#356DF3]/40 p-5">
+        <Card className="mb-6 border-[#C62828]/40 p-5">
           <SectionHeader
             title="8-Step Guided Integration Wizard"
             description="Register, credential, configure, verify, and inspect your first protected tool call"
@@ -329,9 +329,9 @@ export default function IntegrationsPage() {
                   onClick={() => setStep(s)}
                   className={`rounded-md border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
                     active
-                      ? "border-[#356DF3] bg-[#356DF3]/12 text-[#356DF3] dark:text-[#60a5fa]"
+                      ? "border-[#C62828] bg-[#C62828]/10 text-[#C62828] dark:text-[#fca5a5]"
                       : done
-                        ? "border-[#16A34A]/35 bg-[#16A34A]/10 text-[#16A34A] dark:text-[#4ade80]"
+                        ? "border-[#15803D]/35 bg-[#15803D]/10 text-[#15803D] dark:text-[#4ade80]"
                         : "border-border bg-surface-subtle text-subtle"
                   }`}
                 >
@@ -342,7 +342,7 @@ export default function IntegrationsPage() {
           </div>
 
           {errorMsg && (
-            <div className="mb-4 rounded-md border border-[#DC2626]/30 bg-[#DC2626]/10 px-3 py-2 text-xs text-[#b91c1c] dark:text-[#fca5a5]">
+            <div className="mb-4 rounded-md border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs text-[#991B1B] dark:text-[#fca5a5]">
               {errorMsg}
             </div>
           )}
@@ -360,7 +360,7 @@ export default function IntegrationsPage() {
                     onClick={() => setFramework(fw.id)}
                     className={`rounded-lg border p-3 text-left transition-all ${
                       framework === fw.id
-                        ? "border-[#356DF3] bg-[#356DF3]/10"
+                        ? "border-[#C62828] bg-[#C62828]/8"
                         : "border-border bg-surface-subtle hover:border-border-strong"
                     }`}
                   >
@@ -392,7 +392,7 @@ export default function IntegrationsPage() {
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="e.g. Productivity LangGraph Agent"
-                    className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#356DF3] focus:outline-none"
+                    className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                   />
                 </div>
                 <div>
@@ -402,7 +402,7 @@ export default function IntegrationsPage() {
                   <input
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#356DF3] focus:outline-none"
+                    className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                   />
                 </div>
               </div>
@@ -424,8 +424,8 @@ export default function IntegrationsPage() {
 
           {step === 3 && issuedAgent && (
             <div className="space-y-4">
-              <div className="rounded-lg border border-[#16A34A]/35 bg-[#16A34A]/10 p-4">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#15803d] dark:text-[#4ade80]">
+              <div className="rounded-lg border border-[#15803D]/35 bg-[#15803D]/10 p-4">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#15803D] dark:text-[#4ade80]">
                   <CheckCircle2 className="h-4 w-4" />
                   Step 3: API Credential Issued for {issuedAgent.name} ({issuedAgent.agent_code})
                 </div>
@@ -434,7 +434,7 @@ export default function IntegrationsPage() {
                 </p>
                 {issuedAgent.api_key && (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2">
-                    <code className="font-mono text-xs font-semibold text-[#356DF3]">
+                    <code className="font-mono text-xs font-semibold text-[#C62828] dark:text-[#fca5a5]">
                       {issuedAgent.api_key}
                     </code>
                     <CopyButton value={issuedAgent.api_key} label="Copy API Key" />
@@ -463,7 +463,7 @@ export default function IntegrationsPage() {
                         onClick={() => toggleItem(selectedTools, t, setSelectedTools)}
                         className={`rounded-md border px-2.5 py-1 font-mono text-[11px] ${
                           selectedTools.includes(t)
-                            ? "border-[#356DF3] bg-[#356DF3]/15 text-[#356DF3] dark:text-[#60a5fa]"
+                            ? "border-[#C62828] bg-[#C62828]/12 text-[#C62828] dark:text-[#fca5a5]"
                             : "border-border bg-surface text-muted"
                         }`}
                       >
@@ -482,7 +482,7 @@ export default function IntegrationsPage() {
                         onClick={() => toggleItem(selectedOps, op, setSelectedOps)}
                         className={`rounded-md border px-2 py-1 font-mono text-[11px] ${
                           selectedOps.includes(op)
-                            ? "border-[#14B8A6] bg-[#14B8A6]/15 text-[#0f766e] dark:text-[#2dd4bf]"
+                            ? "border-[#15803D] bg-[#15803D]/12 text-[#15803D] dark:text-[#4ade80]"
                             : "border-border bg-surface text-muted"
                         }`}
                       >
@@ -506,7 +506,7 @@ export default function IntegrationsPage() {
                 </p>
                 <CopyButton value={sampleSnippet} label="Copy Code" />
               </div>
-              <pre className="overflow-x-auto rounded-lg border border-border bg-[#0b1120] p-4 font-mono text-xs text-slate-200">
+              <pre className="overflow-x-auto rounded-lg border border-border bg-[#171717] p-4 font-mono text-xs text-neutral-100">
                 {sampleSnippet}
               </pre>
               <div className="flex justify-end">
@@ -592,7 +592,7 @@ export default function IntegrationsPage() {
               {testCallResult ? (
                 <div className="rounded-lg border border-border bg-surface-subtle p-4 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono font-semibold text-[#356DF3]">
+                    <span className="font-mono font-semibold text-[#C62828] dark:text-[#fca5a5]">
                       {String(testCallResult.action_id || "ACTION")}
                     </span>
                     <DecisionBadge decision={String(testCallResult.decision || "INFO")} />
@@ -627,7 +627,7 @@ export default function IntegrationsPage() {
           return (
             <Card
               key={item.id}
-              className="flex flex-col justify-between p-5 hover:border-[#356DF3]/40"
+              className="flex flex-col justify-between p-5 transition-colors hover:border-[#C62828]/40"
             >
               <div>
                 <div className="flex items-start justify-between gap-3">
@@ -641,7 +641,7 @@ export default function IntegrationsPage() {
                 <h2 className="mt-3 text-sm font-semibold text-foreground">
                   {item.name}
                 </h2>
-                <p className="mt-0.5 font-mono text-[11px] text-[#356DF3] dark:text-[#17C8D4]">
+                <p className="mt-0.5 font-mono text-[11px] text-[#C62828] dark:text-[#fca5a5]">
                   {item.method}
                 </p>
                 <p className="mt-2 text-xs leading-relaxed text-muted">

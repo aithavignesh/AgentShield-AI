@@ -11,9 +11,11 @@ import {
   SectionHeader,
 } from "@/components/ui/primitives";
 import { apiFetch } from "@/services/api";
+import { useToast } from "@/components/ui/ToastProvider";
 import { User } from "@/types";
 
 export default function ProfilePage() {
+  const { toast } = useToast();
   const meQuery = useQuery<User>({
     queryKey: ["auth-me"],
     queryFn: () => apiFetch("/api/auth/me"),
@@ -42,9 +44,13 @@ export default function ProfilePage() {
     onSuccess: (updated) => {
       localStorage.setItem("agentshield_user", JSON.stringify(updated));
       setProfileMsg({ ok: true, text: "Profile metadata updated and audit logged." });
+      toast({ title: "Profile updated", kind: "success" });
       meQuery.refetch();
     },
-    onError: (err) => setProfileMsg({ ok: false, text: (err as Error).message }),
+    onError: (err) => {
+      setProfileMsg({ ok: false, text: (err as Error).message });
+      toast({ title: "Profile update failed", description: (err as Error).message, kind: "error" });
+    },
   });
 
   const changePasswordMutation = useMutation({
@@ -60,8 +66,12 @@ export default function ProfilePage() {
       setCurrentPassword("");
       setNewPassword("");
       setPwMsg({ ok: true, text: res.message });
+      toast({ title: "Password updated", kind: "success" });
     },
-    onError: (err) => setPwMsg({ ok: false, text: (err as Error).message }),
+    onError: (err) => {
+      setPwMsg({ ok: false, text: (err as Error).message });
+      toast({ title: "Password update failed", description: (err as Error).message, kind: "error" });
+    },
   });
 
   const user = meQuery.data;
@@ -79,7 +89,7 @@ export default function ProfilePage() {
             description="Authenticated security operator metadata"
             actions={
               user && (
-                <span className="rounded-md bg-[#7957E8]/15 px-2.5 py-1 text-[11px] font-semibold uppercase text-[#7957E8] dark:text-[#a78bfa]">
+                <span className="rounded-md bg-[#C62828]/10 px-2.5 py-1 text-[11px] font-semibold uppercase text-[#C62828] dark:text-[#fca5a5]">
                   Role: {user.role}
                 </span>
               )
@@ -110,7 +120,7 @@ export default function ProfilePage() {
                 minLength={2}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#356DF3] focus:outline-none"
+                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#C62828] focus:outline-none"
               />
             </div>
             <div>
@@ -119,7 +129,7 @@ export default function ProfilePage() {
                 type="text"
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
-                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#356DF3] focus:outline-none"
+                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#C62828] focus:outline-none"
               />
             </div>
             {profileMsg && (
@@ -153,7 +163,7 @@ export default function ProfilePage() {
                 {permissions.map(([key, enabled]) => (
                   <div key={key} className="flex items-center justify-between py-2.5">
                     <span className="flex items-center gap-2 font-mono text-foreground">
-                      <ShieldCheck className="h-3.5 w-3.5 text-[#356DF3]" />
+                      <ShieldCheck className="h-3.5 w-3.5 text-[#C62828]" />
                       {key}
                     </span>
                     <DecisionBadge decision={enabled ? "ALLOW" : "BLOCK"} />
@@ -186,7 +196,7 @@ export default function ProfilePage() {
                 required
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#356DF3] focus:outline-none"
+                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#C62828] focus:outline-none"
               />
             </div>
             <div>
@@ -199,7 +209,7 @@ export default function ProfilePage() {
                 minLength={8}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#356DF3] focus:outline-none"
+                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#C62828] focus:outline-none"
               />
             </div>
             <div className="flex items-end">

@@ -312,9 +312,9 @@ result = guarded_send(
                   key={k}
                   type="button"
                   onClick={() => setTab(k)}
-                  className={`h-7 rounded-md border px-2.5 text-[11px] font-medium ${
+                  className={`h-7 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
                     tab === k
-                      ? "border-[#2563EB]/40 bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60a5fa]"
+                      ? "border-[#C62828]/40 bg-[#C62828]/10 text-[#C62828] dark:text-[#fca5a5]"
                       : "border-border bg-surface-subtle text-muted hover:text-foreground"
                   }`}
                 >
@@ -329,7 +329,7 @@ result = guarded_send(
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <Code2 className="h-4 w-4 text-[#2563EB]" />
+                <Code2 className="h-4 w-4 text-[#C62828]" />
                 {activeDoc.title}
               </h3>
               <p className="mt-0.5 font-mono text-[11px] text-muted">
@@ -338,7 +338,7 @@ result = guarded_send(
             </div>
             <CopyButton text={activeDoc.code} label="Copy Snippet" />
           </div>
-          <pre className="overflow-x-auto rounded-md border border-border bg-canvas p-4 font-mono text-[11px] leading-relaxed text-foreground">
+          <pre className="overflow-x-auto rounded-md border border-border bg-[#171717] p-4 font-mono text-[11px] leading-relaxed text-neutral-100">
             {activeDoc.code}
           </pre>
         </div>
@@ -356,7 +356,7 @@ result = guarded_send(
                 key={ep}
                 className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs"
               >
-                <code className="font-mono font-semibold text-[#2563EB]">
+                <code className="font-mono font-semibold text-[#C62828] dark:text-[#fca5a5]">
                   {ep}
                 </code>
                 <span className="text-muted">{desc}</span>
@@ -373,7 +373,7 @@ result = guarded_send(
           <div className="divide-y divide-border px-5 text-xs">
             <div className="py-3">
               <div className="flex items-center gap-1.5 font-medium text-foreground">
-                <HelpCircle className="h-3.5 w-3.5 text-[#DC8B27]" />
+                <HelpCircle className="h-3.5 w-3.5 text-[#D97706]" />
                 401 Unauthorized / 403 Revoked
               </div>
               <p className="mt-1 text-muted">
@@ -384,7 +384,7 @@ result = guarded_send(
             </div>
             <div className="py-3">
               <div className="flex items-center gap-1.5 font-medium text-foreground">
-                <HelpCircle className="h-3.5 w-3.5 text-[#DC4545]" />
+                <HelpCircle className="h-3.5 w-3.5 text-[#C62828]" />
                 409 Conflict (Replay Detected)
               </div>
               <p className="mt-1 text-muted">
@@ -396,7 +396,7 @@ result = guarded_send(
             </div>
             <div className="py-3">
               <div className="flex items-center gap-1.5 font-medium text-foreground">
-                <HelpCircle className="h-3.5 w-3.5 text-[#2563EB]" />
+                <HelpCircle className="h-3.5 w-3.5 text-[#17233B] dark:text-neutral-300]" />
                 CORS / LAN Connectivity
               </div>
               <p className="mt-1 text-muted">
@@ -469,7 +469,7 @@ result = guarded_send(
           {sandboxMutation.data && (
             <div className="md:col-span-3 rounded-lg border border-border bg-surface-subtle p-4">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono font-semibold text-[#356DF3]">
+                <span className="font-mono font-semibold text-[#C62828] dark:text-[#fca5a5]">
                   {String(sandboxMutation.data.action_id || "EVAL")}
                 </span>
                 <DecisionBadge decision={String(sandboxMutation.data.decision || "INFO")} />

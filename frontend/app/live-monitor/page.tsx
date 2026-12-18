@@ -167,7 +167,7 @@ export default function LiveMonitorPage() {
       }
     >
       {/* Telemetry Boundary Disclaimer */}
-      <div className="mb-5 rounded-xl border border-[#17C8D4]/30 bg-[#17C8D4]/8 px-4 py-2.5 text-xs text-foreground">
+      <div className="mb-5 rounded-xl border border-[#C62828]/25 bg-[#C62828]/6 px-4 py-2.5 text-xs text-foreground dark:bg-[#C62828]/10">
         <strong>Instrumentation Transparency:</strong> Events below reflect genuine gateway-intercepted calls, ingestion scans, and agent lifecycle actions. Internal LLM chain-of-thought or unrouted host process calls are never inferred or fabricated.
       </div>
 
@@ -217,14 +217,14 @@ export default function LiveMonitorPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search action code, operation, agent, or summary..."
-              className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground placeholder:text-subtle focus:border-[#356DF3] focus:outline-none"
+              className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground placeholder:text-subtle focus:border-[#C62828] focus:outline-none"
             />
           </div>
           <select
             value={agentFilter}
             onChange={(e) => setAgentFilter(e.target.value)}
             aria-label="Filter by agent"
-            className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground focus:border-[#356DF3] focus:outline-none"
+            className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
           >
             <option value="">All Agents</option>
             {agents.map((ag) => (
@@ -237,7 +237,7 @@ export default function LiveMonitorPage() {
             value={sessionFilter}
             onChange={(e) => setSessionFilter(e.target.value)}
             aria-label="Filter by session"
-            className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground focus:border-[#356DF3] focus:outline-none"
+            className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
           >
             <option value="">All Sessions</option>
             {sessionOptions.map((sid) => (
@@ -269,9 +269,9 @@ export default function LiveMonitorPage() {
                       key={tab.key || "ALL"}
                       type="button"
                       onClick={() => setCategoryFilter(tab.key)}
-                      className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
+                      className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
                         categoryFilter === tab.key
-                          ? "border-[#356DF3]/40 bg-[#356DF3]/12 text-[#356DF3] dark:text-[#60a5fa]"
+                          ? "border-[#C62828]/40 bg-[#C62828]/10 text-[#C62828] dark:text-[#fca5a5]"
                           : "border-border bg-surface-subtle text-muted hover:text-foreground"
                       }`}
                     >
@@ -348,7 +348,7 @@ export default function LiveMonitorPage() {
                       onClick={() => setDrawerItem({ kind: "trace", data: tr })}
                       className="cursor-pointer hover:bg-surface-hover"
                     >
-                      <td className="whitespace-nowrap px-4 py-2.5 font-mono font-semibold text-[#356DF3]">
+                      <td className="whitespace-nowrap px-4 py-2.5 font-mono font-semibold text-[#C62828] dark:text-[#f87171]">
                         {tr.action_code}
                       </td>
                       <td className="max-w-[140px] truncate px-3 py-2.5 text-foreground">
@@ -426,7 +426,7 @@ export default function LiveMonitorPage() {
           >
             <div className="flex items-center justify-between border-b border-border pb-4">
               <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#356DF3]">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#C62828] dark:text-[#f87171]">
                   {drawerItem.kind === "event" ? "Security Event Detail" : "Trace Correlation Detail"}
                 </p>
                 <h3 className="mt-0.5 text-sm font-semibold text-foreground">
@@ -463,7 +463,7 @@ export default function LiveMonitorPage() {
                     {ev.action_code && (
                       <Link
                         href={`/traces?action=${ev.action_code}`}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#356DF3] hover:underline"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#C62828] hover:underline dark:text-[#f87171]"
                       >
                         Open Full 10-Stage Trace ({ev.action_code}) →
                       </Link>
@@ -499,7 +499,7 @@ export default function LiveMonitorPage() {
                     </div>
                     <Link
                       href={`/traces?action=${tr.action_code}`}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#356DF3] hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#C62828] hover:underline dark:text-[#f87171]"
                     >
                       Inspect Full Trace Timeline →
                     </Link>

@@ -11,13 +11,8 @@ import {
   SectionHeader,
   TrustBadge,
 } from "@/components/ui/primitives";
-import {
-  apiFetch,
-  BackendHealthStatus,
-  getApiBase,
-  pingBackendHealth,
-  setApiBaseOverride,
-} from "@/services/api";
+import { apiFetch, BackendHealthStatus, getApiBase, pingBackendHealth, setApiBaseOverride } from "@/services/api";
+import { useToast } from "@/components/ui/ToastProvider";
 import { NotificationPreferences } from "@/types";
 
 interface LLMConfig {
@@ -52,6 +47,7 @@ interface HealthInfo {
 }
 
 export default function SettingsPage() {
+  const { toast } = useToast();
   const llmQuery = useQuery<LLMConfig>({
     queryKey: ["llm-settings"],
     queryFn: () => apiFetch("/api/settings/llm"),
@@ -116,6 +112,7 @@ export default function SettingsPage() {
       }),
     onSuccess: () => {
       setMsg({ ok: true, text: "Notification preferences saved." });
+      toast({ title: "Notification preferences saved", kind: "success" });
       prefsQuery.refetch();
     },
   });
@@ -147,10 +144,14 @@ export default function SettingsPage() {
       }),
     onSuccess: () => {
       setMsg({ ok: true, text: "LLM runtime configuration saved." });
+      toast({ title: "LLM configuration saved", kind: "success" });
       llmQuery.refetch();
       healthQuery.refetch();
     },
-    onError: (err) => setMsg({ ok: false, text: (err as Error).message }),
+    onError: (err) => {
+      setMsg({ ok: false, text: (err as Error).message });
+      toast({ title: "Save failed", description: (err as Error).message, kind: "error" });
+    },
   });
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -220,7 +221,7 @@ export default function SettingsPage() {
               <select
                 value={provider}
                 onChange={(e) => setProvider(e.target.value)}
-                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#2563EB] focus:outline-none"
+                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#C62828] focus:outline-none"
               >
                 <option value="local_deterministic">
                   Local Deterministic (Zero-Credential Demo)
@@ -241,7 +242,7 @@ export default function SettingsPage() {
                   type="text"
                   value={modelName}
                   onChange={(e) => setModelName(e.target.value)}
-                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#2563EB] focus:outline-none"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#C62828] focus:outline-none"
                 />
               </div>
               <div>
@@ -252,7 +253,7 @@ export default function SettingsPage() {
                   type="number"
                   value={timeoutSeconds}
                   onChange={(e) => setTimeoutSeconds(Number(e.target.value))}
-                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#2563EB] focus:outline-none"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 text-foreground focus:border-[#C62828] focus:outline-none"
                 />
               </div>
             </div>
@@ -265,7 +266,7 @@ export default function SettingsPage() {
                 type="text"
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
-                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-foreground focus:border-[#2563EB] focus:outline-none"
+                className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-foreground focus:border-[#C62828] focus:outline-none"
               />
             </div>
 
@@ -275,7 +276,7 @@ export default function SettingsPage() {
                   type="checkbox"
                   checked={enableSemantic}
                   onChange={(e) => setEnableSemantic(e.target.checked)}
-                  className="h-4 w-4 accent-[#2563EB]"
+                  className="h-4 w-4 accent-[#C62828]"
                 />
                 Enable Semantic Similarity Detector
               </label>
@@ -284,7 +285,7 @@ export default function SettingsPage() {
                   type="checkbox"
                   checked={enableLlmClassifier}
                   onChange={(e) => setEnableLlmClassifier(e.target.checked)}
-                  className="h-4 w-4 accent-[#2563EB]"
+                  className="h-4 w-4 accent-[#C62828]"
                 />
                 Enable LLM Injection Classifier
               </label>
@@ -350,7 +351,7 @@ export default function SettingsPage() {
                 value={apiUrlInput}
                 onChange={(e) => setApiUrlInput(e.target.value)}
                 placeholder="http://localhost:8000"
-                className="h-9 flex-1 rounded-md border border-border bg-surface-subtle px-3 font-mono text-foreground focus:border-[#356DF3] focus:outline-none"
+                className="h-9 flex-1 rounded-md border border-border bg-surface-subtle px-3 font-mono text-foreground focus:border-[#C62828] focus:outline-none"
               />
               <Button
                 variant="secondary"
@@ -407,7 +408,7 @@ export default function SettingsPage() {
                     onChange={(e) =>
                       setPrefs((p) => ({ ...p, [item.key]: e.target.checked }))
                     }
-                    className="h-4 w-4 accent-[#356DF3]"
+                    className="h-4 w-4 accent-[#C62828]"
                   />
                   {item.label}
                 </label>
@@ -462,7 +463,7 @@ export default function SettingsPage() {
 
         <div className="p-5">
           {uploadMsg && (
-            <div className="mb-4 rounded-md border border-[#2563EB]/30 bg-[#2563EB]/10 px-3 py-2 text-xs text-foreground">
+            <div className="mb-4 rounded-md border border-[#C62828]/30 bg-[#C62828]/10 px-3 py-2 text-xs text-foreground">
               {uploadMsg}
             </div>
           )}

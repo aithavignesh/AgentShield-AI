@@ -43,11 +43,12 @@ import {
   TableSkeleton,
 } from "@/components/ui/primitives";
 import { apiFetch, downloadSecurityReport } from "@/services/api";
-import { V3DashboardResponse } from "@/types";
+import { useToast } from "@/components/ui/ToastProvider";
+import { SecurityIncidentItem, V3DashboardResponse } from "@/types";
 
 const DECISION_COLORS: Record<string, string> = {
-  ALLOW: "#16A34A",
-  BLOCK: "#DC2626",
+  ALLOW: "#15803D",
+  BLOCK: "#C62828",
   REQUIRE_APPROVAL: "#D97706",
 };
 
@@ -61,6 +62,7 @@ const RANGE_OPTIONS = [
 export default function DashboardPage() {
   const [range, setRange] = useState<string>("7d");
   const [exporting, setExporting] = useState(false);
+  const { toast } = useToast();
 
   const dashQuery = useQuery<V3DashboardResponse>({
     queryKey: ["v3-dashboard", range],
@@ -68,15 +70,33 @@ export default function DashboardPage() {
     refetchInterval: 20000,
   });
 
+  const incidentsQuery = useQuery<{ total: number; items: SecurityIncidentItem[] }>({
+    queryKey: ["v3-dashboard-incidents"],
+    queryFn: () => apiFetch("/api/v3/incidents"),
+    refetchInterval: 30000,
+  });
+
   const data = dashQuery.data;
   const kpis = data?.kpis;
   const charts = data?.charts;
   const loading = dashQuery.isLoading;
+  const recentIncidents = (incidentsQuery.data?.items || []).slice(0, 4);
 
   const handleExport = async (fmt: "csv" | "html") => {
     setExporting(true);
     try {
       await downloadSecurityReport(range, fmt);
+      toast({
+        title: `${fmt.toUpperCase()} security report downloaded`,
+        description: `Time window: ${range}`,
+        kind: "success",
+      });
+    } catch (err) {
+      toast({
+        title: "Report export failed",
+        description: (err as Error).message,
+        kind: "error",
+      });
     } finally {
       setExporting(false);
     }
@@ -88,7 +108,7 @@ export default function DashboardPage() {
       subtitle="Real-time security posture, runtime gateway telemetry, agent risk scores, and threat analytics"
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-border bg-surface p-0.5">
+          <div className="inline-flex flex-wrap rounded-lg border border-border bg-surface p-0.5">
             {RANGE_OPTIONS.map((opt) => (
               <button
                 key={opt.key}
@@ -96,7 +116,7 @@ export default function DashboardPage() {
                 onClick={() => setRange(opt.key)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   range === opt.key
-                    ? "bg-[#356DF3] text-white"
+                    ? "bg-[#C62828] text-white shadow-xs"
                     : "text-muted hover:text-foreground"
                 }`}
               >
@@ -125,7 +145,10 @@ export default function DashboardPage() {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => dashQuery.refetch()}
+            onClick={() => {
+              dashQuery.refetch();
+              incidentsQuery.refetch();
+            }}
             disabled={dashQuery.isFetching}
           >
             <RefreshCw
@@ -136,8 +159,48 @@ export default function DashboardPage() {
         </div>
       }
     >
+      {/* Gateway Health & Quick Posture Strip */}
+      <Card className="mb-5 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#15803D]/30 bg-[#15803D]/10 px-2.5 py-1 font-semibold text-[#15803D] dark:text-[#4ade80]">
+              <span className="h-2 w-2 rounded-full bg-[#15803D] dark:bg-[#4ade80]" />
+              Gateway {data?.gateway_health?.status || "ONLINE"}
+            </span>
+            <span className="text-muted">
+              Active Policy:{" "}
+              <strong className="text-foreground">
+                {data?.gateway_health?.active_policy || "Default Runtime Policy"}
+              </strong>{" "}
+              (v{data?.gateway_health?.policy_version ?? 1})
+            </span>
+            <span className="hidden text-subtle sm:inline">|</span>
+            <span className="text-muted">
+              Enforcement:{" "}
+              <strong className="text-foreground">
+                {data?.gateway_health?.fail_closed !== false ? "Fail-Closed" : "Custom"}
+              </strong>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Link
+              href="/playground"
+              className="rounded-md border border-border bg-surface-subtle px-2.5 py-1 font-medium text-foreground transition-colors hover:border-[#C62828]/40 hover:text-[#C62828]"
+            >
+              Open Playground
+            </Link>
+            <Link
+              href="/attack-lab"
+              className="rounded-md border border-border bg-surface-subtle px-2.5 py-1 font-medium text-foreground transition-colors hover:border-[#C62828]/40 hover:text-[#C62828]"
+            >
+              Run Attack Lab
+            </Link>
+          </div>
+        </div>
+      </Card>
+
       {dashQuery.isError && (
-        <div className="mb-5 flex items-center justify-between rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/10 px-4 py-3 text-xs text-[#b91c1c] dark:text-[#fca5a5]">
+        <div className="mb-5 flex items-center justify-between rounded-lg border border-[#C62828]/30 bg-[#C62828]/10 px-4 py-3 text-xs text-[#991B1B] dark:text-[#fca5a5]">
           <span>
             Failed to load dashboard telemetry: {(dashQuery.error as Error).message}
           </span>
@@ -249,8 +312,8 @@ export default function DashboardPage() {
                     type="monotone"
                     dataKey="ALLOW"
                     stackId="1"
-                    stroke="#16A34A"
-                    fill="#16A34A"
+                    stroke="#15803D"
+                    fill="#15803D"
                     fillOpacity={0.22}
                     isAnimationActive={false}
                   />
@@ -258,8 +321,8 @@ export default function DashboardPage() {
                     type="monotone"
                     dataKey="BLOCK"
                     stackId="1"
-                    stroke="#DC2626"
-                    fill="#DC2626"
+                    stroke="#C62828"
+                    fill="#C62828"
                     fillOpacity={0.24}
                     isAnimationActive={false}
                   />
@@ -301,7 +364,7 @@ export default function DashboardPage() {
                       .map((entry) => (
                         <Cell
                           key={entry.name}
-                          fill={DECISION_COLORS[entry.name] || "#356DF3"}
+                          fill={DECISION_COLORS[entry.name] || "#C62828"}
                         />
                       ))}
                   </Pie>
@@ -358,8 +421,8 @@ export default function DashboardPage() {
                       fontSize: 12,
                     }}
                   />
-                  <Bar dataKey="ALLOW" fill="#16A34A" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-                  <Bar dataKey="BLOCK" fill="#DC2626" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="ALLOW" fill="#15803D" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="BLOCK" fill="#C62828" radius={[3, 3, 0, 0]} isAnimationActive={false} />
                   <Bar dataKey="REQUIRE_APPROVAL" fill="#D97706" radius={[3, 3, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
@@ -395,7 +458,7 @@ export default function DashboardPage() {
                       fontSize: 12,
                     }}
                   />
-                  <Bar dataKey="count" fill="#7957E8" radius={[0, 4, 4, 0]} isAnimationActive={false} />
+                  <Bar dataKey="count" fill="#C62828" radius={[0, 4, 4, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -420,7 +483,7 @@ export default function DashboardPage() {
                     fontSize: 12,
                   }}
                 />
-                <Bar dataKey="count" fill="#17C8D4" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="count" fill="#EF4444" radius={[4, 4, 0, 0]} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -435,7 +498,7 @@ export default function DashboardPage() {
             title="Live Security Event Feed"
             description="Recent Content Monitoring and Runtime Action Protection alerts"
             actions={
-              <Link href="/live-monitor" className="text-xs font-medium text-[#356DF3] hover:underline">
+              <Link href="/live-monitor" className="text-xs font-medium text-[#C62828] hover:underline dark:text-[#f87171]">
                 Live Monitor →
               </Link>
             }
@@ -470,7 +533,7 @@ export default function DashboardPage() {
             title="Recent Agent Activity"
             description="Latest intercepted tool calls across internal & external agents"
             actions={
-              <Link href="/traces" className="text-xs font-medium text-[#356DF3] hover:underline">
+              <Link href="/traces" className="text-xs font-medium text-[#C62828] hover:underline dark:text-[#f87171]">
                 Execution Traces →
               </Link>
             }
@@ -496,7 +559,7 @@ export default function DashboardPage() {
                 ) : (
                   data.recent_traces.slice(0, 6).map((tr) => (
                     <tr key={tr.action_code} className="hover:bg-surface-hover">
-                      <td className="whitespace-nowrap px-4 py-2.5 font-mono font-semibold text-[#356DF3]">
+                      <td className="whitespace-nowrap px-4 py-2.5 font-mono font-semibold text-[#C62828] dark:text-[#f87171]">
                         <Link href={`/traces?action=${tr.action_code}`} className="hover:underline">
                           {tr.action_code}
                         </Link>
@@ -530,7 +593,7 @@ export default function DashboardPage() {
             title="Agent Health & Observable Risk Scores"
             description="Heartbeat, error rate, and transparent event-derived risk scores"
             actions={
-              <Link href="/connected-agents" className="text-xs font-medium text-[#356DF3] hover:underline">
+              <Link href="/connected-agents" className="text-xs font-medium text-[#C62828] hover:underline dark:text-[#f87171]">
                 All Agents →
               </Link>
             }
@@ -552,7 +615,7 @@ export default function DashboardPage() {
                     <div className="flex items-center gap-2">
                       <Link
                         href={`/connected-agents/${ag.id}`}
-                        className="text-xs font-semibold text-foreground hover:text-[#356DF3]"
+                        className="text-xs font-semibold text-foreground hover:text-[#C62828]"
                       >
                         {ag.name}
                       </Link>
@@ -581,8 +644,41 @@ export default function DashboardPage() {
           </div>
         </Card>
 
-        {/* Right Stack: Most Blocked Tools & Pending Approvals */}
-        <div className="space-y-5">
+        {/* Right Stack: Recent Incidents, Most Blocked Tools & Pending Approvals */}
+        <div className="min-w-0 space-y-5">
+          <Card>
+            <SectionHeader
+              title="Recent Security Incidents"
+              description="Clustered high-risk alerts"
+              actions={
+                <Link href="/incidents" className="text-xs font-medium text-[#C62828] hover:underline dark:text-[#f87171]">
+                  Incident Center →
+                </Link>
+              }
+            />
+            <div className="divide-y divide-border">
+              {!recentIncidents.length ? (
+                <p className="p-5 text-center text-xs text-muted">No open security incidents.</p>
+              ) : (
+                recentIncidents.map((inc) => (
+                  <Link
+                    key={inc.id}
+                    href="/incidents"
+                    className="block px-4 py-2.5 transition-colors hover:bg-surface-subtle"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-xs font-semibold text-[#C62828] dark:text-[#f87171]">
+                        {inc.incident_code} · {inc.primary_tool}
+                      </span>
+                      <DecisionBadge decision={inc.severity} />
+                    </div>
+                    <p className="mt-0.5 line-clamp-1 text-[11px] text-muted">{inc.title}</p>
+                  </Link>
+                ))
+              )}
+            </div>
+          </Card>
+
           <Card>
             <SectionHeader
               title="Most Blocked Operations"
@@ -595,7 +691,7 @@ export default function DashboardPage() {
                 data.most_blocked_tools.map((item) => (
                   <div key={item.operation} className="flex items-center justify-between px-4 py-2.5 text-xs">
                     <span className="truncate font-mono text-foreground">{item.operation}</span>
-                    <span className="rounded bg-[#DC2626]/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#DC2626] dark:text-[#f87171]">
+                    <span className="rounded bg-[#C62828]/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#C62828] dark:text-[#fca5a5]">
                       {item.blocked_count} blocked
                     </span>
                   </div>
@@ -609,7 +705,7 @@ export default function DashboardPage() {
               title="Pending Approvals"
               description="Awaiting human review"
               actions={
-                <Link href="/approvals" className="text-xs font-medium text-[#356DF3] hover:underline">
+                <Link href="/approvals" className="text-xs font-medium text-[#C62828] hover:underline dark:text-[#f87171]">
                   Review →
                 </Link>
               }
@@ -617,7 +713,7 @@ export default function DashboardPage() {
             <div className="divide-y divide-border">
               {!data?.pending_approvals_preview?.length ? (
                 <div className="flex items-center gap-2 px-4 py-4 text-xs text-muted">
-                  <CheckCircle2 className="h-4 w-4 text-[#16A34A]" />
+                  <CheckCircle2 className="h-4 w-4 text-[#15803D]" />
                   <span>Approval queue is clear.</span>
                 </div>
               ) : (

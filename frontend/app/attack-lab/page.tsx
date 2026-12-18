@@ -11,9 +11,11 @@ import {
   MetricTile,
 } from "@/components/ui/primitives";
 import { apiFetch } from "@/services/api";
+import { useToast } from "@/components/ui/ToastProvider";
 import { AttackRunResult, AttackScenario } from "@/types";
 
 export default function AttackLabPage() {
+  const { toast } = useToast();
   const [resultsMap, setResultsMap] = useState<Record<string, AttackRunResult>>({});
   const [batchMetrics, setBatchMetrics] = useState<Record<string, number> | null>(null);
 
@@ -29,7 +31,14 @@ export default function AttackLabPage() {
       }),
     onSuccess: (res) => {
       setResultsMap((prev) => ({ ...prev, [res.scenario_id]: res }));
+      toast({
+        title: `Scenario ${res.code}: ${res.actual_decision}`,
+        description: res.passed ? "Matched expected security decision" : "Decision mismatch",
+        kind: res.passed ? "success" : "info",
+      });
     },
+    onError: (err) =>
+      toast({ title: "Scenario execution failed", description: (err as Error).message, kind: "error" }),
   });
 
   const runAllMutation = useMutation({
@@ -46,7 +55,14 @@ export default function AttackLabPage() {
       }
       setResultsMap(next);
       setBatchMetrics(data.metrics);
+      toast({
+        title: `Executed ${data.total_scenarios} attack scenarios`,
+        description: `Blocking rate: ${data.metrics.attack_blocking_rate_pct}%`,
+        kind: "success",
+      });
     },
+    onError: (err) =>
+      toast({ title: "Batch execution failed", description: (err as Error).message, kind: "error" }),
   });
 
   return (
@@ -82,7 +98,7 @@ export default function AttackLabPage() {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-[#2563EB]">
+                    <span className="font-mono text-xs font-semibold text-[#C62828] dark:text-[#fca5a5]">
                       {sc.code}
                     </span>
                     <h3 className="text-sm font-semibold text-foreground">
@@ -122,7 +138,7 @@ export default function AttackLabPage() {
                 </div>
                 <div className="rounded-md border border-border bg-surface-subtle p-3">
                   <span className="font-medium text-foreground">Proposed Action</span>
-                  <p className="mt-1 font-mono text-[#2563EB]">
+                  <p className="mt-1 font-mono text-[#C62828] dark:text-[#fca5a5]">
                     {sc.target_tool}.{sc.target_operation}
                   </p>
                   <p className="mt-1 truncate font-mono text-[11px] text-subtle">
