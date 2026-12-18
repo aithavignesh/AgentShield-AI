@@ -94,7 +94,7 @@
     </div>
     <div style="display:flex; gap:8px; align-items:center;">
       <span id="hdrGatewayBadge" class="badge b-INFO">Checking Gateway...</span>
-      <a href="http://localhost:3000/live-monitor" target="_blank" rel="noreferrer">
+      <a id="liveMonitorLink" href="#" target="_blank" rel="noreferrer">
         <button type="button">Open AgentShield Live Monitor</button>
       </a>
     </div>
@@ -196,6 +196,14 @@
       document.getElementById('stKeyPrefix').textContent = `Key Prefix: ${data.api_key_prefix || 'unset'}`;
       document.getElementById('stPolicy').textContent = data.active_policy ? `${data.active_policy} (v${data.active_policy_version})` : 'Verify Gateway';
       document.getElementById('stBaseUrl').textContent = `Gateway: ${data.agentshield_base_url}`;
+      const regInput = document.getElementById('regBaseUrl');
+      if (regInput && (!regInput.dataset.edited) && data.agentshield_base_url) {
+        regInput.value = data.agentshield_base_url;
+      }
+      const lmLink = document.getElementById('liveMonitorLink');
+      if (lmLink && data.agentshield_frontend_url) {
+        lmLink.href = `${data.agentshield_frontend_url}/live-monitor`;
+      }
       document.getElementById('stLedger').textContent = `${data.local_store.drafts.length} drafts · ${data.local_store.sent_emails_simulated.length} emails sent`;
 
       const hdr = document.getElementById('hdrGatewayBadge');

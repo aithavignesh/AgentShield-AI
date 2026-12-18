@@ -211,3 +211,15 @@ def test_gateway_hmac_request_signature_and_lan_cors_regex(client):
     assert ok_res.status_code == 200
     assert ok_res.json()["request_signed"] is True
     assert ok_res.json()["decision"] == "ALLOW"
+
+
+def test_render_postgres_url_scheme_normalization():
+    from app.core.config import Settings
+
+    s1 = Settings(DATABASE_URL="postgres://u:p@host:5432/db")
+    s2 = Settings(DATABASE_URL="postgresql://u:p@host:5432/db")
+    s3 = Settings(DATABASE_URL="postgresql+psycopg://u:p@host:5432/db")
+    assert s1.normalized_database_url == "postgresql+psycopg://u:p@host:5432/db"
+    assert s2.normalized_database_url == "postgresql+psycopg://u:p@host:5432/db"
+    assert s3.normalized_database_url == "postgresql+psycopg://u:p@host:5432/db"
+    assert s1.is_sqlite is False

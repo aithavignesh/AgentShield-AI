@@ -50,6 +50,7 @@ class DemoRuntimeState:
     def __init__(self) -> None:
         settings = get_demo_settings()
         self.base_url: str = settings.AGENTSHIELD_BASE_URL.rstrip("/")
+        self.frontend_url: str = settings.AGENTSHIELD_FRONTEND_URL.rstrip("/")
         self.api_key: str = settings.AGENTSHIELD_API_KEY
         self.agent_id: str = settings.AGENTSHIELD_AGENT_ID
         self.agent_code: str = ""
@@ -173,6 +174,7 @@ def get_demo_status():
 
     return {
         "agentshield_base_url": state.base_url,
+        "agentshield_frontend_url": state.frontend_url,
         "agent_configured": bool(state.api_key),
         "agent_id": state.agent_id,
         "agent_code": state.agent_code or "UNREGISTERED",

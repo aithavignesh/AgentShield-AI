@@ -14,6 +14,7 @@ class DemoSettings(BaseSettings):
     )
 
     AGENTSHIELD_BASE_URL: str = "http://localhost:8000"
+    AGENTSHIELD_FRONTEND_URL: str = "http://localhost:3000"
     AGENTSHIELD_API_KEY: str = ""
     AGENTSHIELD_AGENT_ID: str = ""
     AGENTSHIELD_AGENT_NAME: str = "External Productivity LangGraph Agent"

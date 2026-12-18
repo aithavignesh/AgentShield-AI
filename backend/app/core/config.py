@@ -74,6 +74,15 @@ class Settings(BaseSettings):
         return origins
 
     @property
+    def normalized_database_url(self) -> str:
+        url = self.DATABASE_URL.strip()
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg://" + url[len("postgres://"):]
+        if url.startswith("postgresql://"):
+            return "postgresql+psycopg://" + url[len("postgresql://"):]
+        return url
+
+    @property
     def active_cors_origin_regex(self) -> str | None:
         if self.APP_ENV.lower() == "production" and "localhost" in self.CORS_ORIGIN_REGEX:
             return None
@@ -82,7 +91,7 @@ class Settings(BaseSettings):
 
     @property
     def is_sqlite(self) -> bool:
-        return self.DATABASE_URL.startswith("sqlite")
+        return self.normalized_database_url.startswith("sqlite")
 
 
 @lru_cache

@@ -15,7 +15,7 @@ def _build_engine():
         connect_args = {"check_same_thread": False}
 
     engine = create_engine(
-        settings.DATABASE_URL,
+        settings.normalized_database_url,
         connect_args=connect_args,
         pool_pre_ping=True,
         future=True,

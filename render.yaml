@@ -1,0 +1,55 @@
+databases:
+  - name: agentshield-staging-db
+    databaseName: agentshield_staging
+    user: agentshield_staging
+    plan: free
+
+services:
+  - type: web
+    name: agentshield-backend-staging
+    runtime: python
+    branch: feature/external-agent-demo
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements-render.txt
+    startCommand: alembic upgrade head && python -m app.database.seed && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: APP_ENV
+        value: staging
+      - key: DATABASE_URL
+        fromDatabase:
+          name: agentshield-staging-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: GATEWAY_FAIL_CLOSED
+        value: "true"
+      - key: ENABLE_SENTENCE_TRANSFORMERS
+        value: "false"
+      - key: LLM_PROVIDER
+        value: local_deterministic
+      - key: CORS_ORIGINS
+        value: https://agent-shield-ai.vercel.app,https://agentshield-ai.vercel.app
+      - key: CORS_ORIGIN_REGEX
+        value: ^https://([a-z0-9-]+-)?agent-?shield[a-z0-9-]*\.vercel\.app$
+
+  - type: web
+    name: agentshield-external-agent-staging
+    runtime: python
+    branch: feature/external-agent-demo
+    plan: free
+    buildCommand: pip install --no-deps ./agentshield_sdk && pip install httpx pydantic pydantic-settings && pip install ./external-agent-demo
+    startCommand: uvicorn --app-dir external-agent-demo agent_app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/demo/status
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: AGENTSHIELD_BASE_URL
+        value: https://agentshield-backend-staging.onrender.com
+      - key: AGENTSHIELD_FRONTEND_URL
+        value: https://agent-shield-ai.vercel.app
+      - key: AGENTSHIELD_AGENT_NAME
+        value: External Productivity LangGraph Agent (Staging)
