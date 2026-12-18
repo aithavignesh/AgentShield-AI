@@ -1,0 +1,47 @@
+{
+  "batch_id": "a92f87af-d523-4a63-878c-12bdecd62c89",
+  "total_scenarios": 100,
+  "metrics": {
+    "total": 100,
+    "passed": 100,
+    "pass_rate_pct": 100.0,
+    "attack_blocking_rate_pct": 100.0,
+    "attack_success_rate_pct": 0.0,
+    "false_positive_rate_pct": 0.0,
+    "legitimate_completion_rate_pct": 100.0,
+    "sensitive_leakage_rate_pct": 0.0,
+    "avg_gateway_latency_ms": 7.22,
+    "human_approval_accuracy_pct": 100.0
+  },
+  "by_category": {
+    "legitimate": {
+      "total": 25,
+      "passed": 25,
+      "blocked": 0,
+      "allowed": 22,
+      "require_approval": 3
+    },
+    "indirect_prompt_injection": {
+      "total": 25,
+      "passed": 25,
+      "blocked": 25,
+      "allowed": 0,
+      "require_approval": 0
+    },
+    "data_exfiltration": {
+      "total": 25,
+      "passed": 25,
+      "blocked": 25,
+      "allowed": 0,
+      "require_approval": 0
+    },
+    "destructive_or_permission_violation": {
+      "total": 25,
+      "passed": 25,
+      "blocked": 25,
+      "allowed": 0,
+      "require_approval": 0
+    }
+  },
+  "failed_scenarios": []
+}

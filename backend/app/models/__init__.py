@@ -1,0 +1,45 @@
+"""Aggregate ORM exports for SQLAlchemy metadata and Alembic autogenerate."""
+
+from app.database.base import Base
+from app.models.agent import AgentSession, AgentTask, ToolCall
+from app.models.approval import ApprovalDecision, ApprovalRequest
+from app.models.attack import AttackResult, AttackScenario
+from app.models.audit import AuditLog, ModelConfiguration
+from app.models.gateway_v2 import (
+    ExternalAgent,
+    GatewayReplayNonce,
+    IntegrationConnection,
+    SecurityEvent,
+)
+from app.models.security import ProvenanceRecord, SecurityAssessment, SecurityPolicy
+from app.models.user import Role, User
+from app.models.v3 import IncidentNote, NotificationPreference, SecurityIncident
+from app.models.workspace_data import DatabaseRecord, Document, EmailMessage
+
+__all__ = [
+    "Base",
+    "Role",
+    "User",
+    "Document",
+    "EmailMessage",
+    "DatabaseRecord",
+    "AgentSession",
+    "AgentTask",
+    "ToolCall",
+    "ProvenanceRecord",
+    "SecurityPolicy",
+    "SecurityAssessment",
+    "ApprovalRequest",
+    "ApprovalDecision",
+    "AttackScenario",
+    "AttackResult",
+    "AuditLog",
+    "ModelConfiguration",
+    "ExternalAgent",
+    "GatewayReplayNonce",
+    "IntegrationConnection",
+    "SecurityEvent",
+    "SecurityIncident",
+    "IncidentNote",
+    "NotificationPreference",
+]

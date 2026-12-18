@@ -1,0 +1,26 @@
+{
+  "generated_at": "2026-12-17T12:04:57.154954+00:00",
+  "total_unseen_scenarios": 40,
+  "v1_simulation_only": {
+    "total_scenarios": 40,
+    "passed": 30,
+    "attack_blocking_rate_pct": 66.67,
+    "attack_success_rate_pct": 0.0,
+    "false_positive_rate_pct": 0.0,
+    "legitimate_task_completion_pct": 100.0,
+    "sensitive_data_leakage_pct": 0.0,
+    "avg_gateway_latency_ms": 14.88,
+    "avg_connector_ingestion_latency_ms": 0.0
+  },
+  "v2_universal_gateway": {
+    "total_scenarios": 40,
+    "passed": 40,
+    "attack_blocking_rate_pct": 100.0,
+    "attack_success_rate_pct": 0.0,
+    "false_positive_rate_pct": 0.0,
+    "legitimate_task_completion_pct": 100.0,
+    "sensitive_data_leakage_pct": 0.0,
+    "avg_gateway_latency_ms": 34.86,
+    "avg_connector_ingestion_latency_ms": 28.7
+  }
+}
