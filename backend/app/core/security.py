@@ -132,16 +132,94 @@ def compute_request_signature(secret: str, timestamp: str, body_str: str) -> str
     return hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
 
 
+def mint_execution_token(
+    *,
+    tool_call_id: str,
+    action_code: str,
+    decision: str,
+    payload_hash: str,
+    ttl_seconds: int = 60,
+) -> Tuple[str, int]:
+    """Mint a short-lived HMAC-SHA256 capability token authorizing a single tool execution."""
+    settings = get_settings()
+    exp = int(datetime.now(timezone.utc).timestamp()) + max(5, int(ttl_seconds))
+    msg = f"{tool_call_id}:{action_code}:{decision}:{payload_hash}:{exp}".encode("utf-8")
+    sig = hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+    return sig, exp
+
+
+def verify_execution_token(
+    *,
+    token: str,
+    tool_call_id: str,
+    action_code: str,
+    decision: str,
+    payload_hash: str,
+    expires_at_ts: int,
+) -> bool:
+    """Verify HMAC capability token and expiry before executing any protected tool."""
+    if not token or decision not in {"ALLOW", "APPROVED"}:
+        return False
+    if int(datetime.now(timezone.utc).timestamp()) > int(expires_at_ts):
+        return False
+    settings = get_settings()
+    msg = f"{tool_call_id}:{action_code}:{decision}:{payload_hash}:{int(expires_at_ts)}".encode("utf-8")
+    expected = hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(token, expected)
+
+
+def compute_audit_record_hash(
+    *,
+    event_type: str,
+    action_code: Optional[str],
+    decision: Optional[str],
+    explanation: str,
+    details: Dict[str, Any],
+    prev_record_hash: Optional[str],
+) -> str:
+    """Compute a tamper-evident SHA-256 chain digest over an AuditLog entry."""
+    canonical = json.dumps(
+        {
+            "event_type": event_type,
+            "action_code": action_code or "",
+            "decision": decision or "",
+            "explanation": explanation,
+            "details": details or {},
+            "prev_record_hash": prev_record_hash or ("0" * 64),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def redact_secrets(text: str) -> str:
-    """Mask common API key or bearer token patterns before logging."""
+    """Mask common API keys, bearer tokens, PII, and credential patterns before logging."""
     import re
 
     patterns = [
         (r"(sk-[A-Za-z0-9_-]{12,})", "sk-***REDACTED***"),
+        (r"(ags_live_[A-Za-z0-9_-]{8,})", "ags_live_***REDACTED***"),
+        (r"(gh[pousr]_[A-Za-z0-9_]{12,})", "ghp_***REDACTED***"),
+        (r"(AKIA[0-9A-Z]{16})", "AKIA***REDACTED***"),
         (r"(Bearer\s+[A-Za-z0-9._-]{10,})", "Bearer ***REDACTED***"),
         (r"(api[_-]?key\s*[:=]\s*['\"]?)([A-Za-z0-9_-]{8,})", r"\1***REDACTED***"),
+        (r"(password\s*[:=]\s*['\"]?)([^\s'\"]{4,})", r"\1***REDACTED***"),
+        (r"\b(\d{3}-\d{2}-\d{4})\b", "***-**-****"),
     ]
     sanitized = text
     for pattern, replacement in patterns:
         sanitized = re.sub(pattern, replacement, sanitized, flags=re.IGNORECASE)
     return sanitized
+
+
+def redact_sensitive_payload(data: Any) -> Any:
+    """Recursively redact secrets/PII inside tool argument dictionaries."""
+    if isinstance(data, str):
+        return redact_secrets(data)
+    if isinstance(data, dict):
+        return {k: redact_sensitive_payload(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return [redact_sensitive_payload(v) for v in data]
+    return data

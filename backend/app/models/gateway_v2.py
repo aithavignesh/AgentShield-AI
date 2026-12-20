@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base, TimestampMixin, generate_uuid
@@ -21,6 +21,15 @@ class ExternalAgent(Base, TimestampMixin):
     owner_user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id"), nullable=False, index=True
     )
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    department_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("departments.id"), nullable=True, index=True
+    )
+    parent_agent_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("external_agents.id"), nullable=True, index=True
+    )
     registered_tools: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     allowed_operations: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     policy_config: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
@@ -29,6 +38,21 @@ class ExternalAgent(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, default="ACTIVE", index=True
     )  # ACTIVE | REVOKED | SUSPENDED
+    execution_state: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="ACTIVE", index=True
+    )  # ACTIVE | ACTION_BLOCKED | WAITING_FOR_APPROVAL | SUSPENDED | REVOKED | COMPLETED
+    trust_tier: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="STANDARD"
+    )  # RESTRICTED | STANDARD | PRIVILEGED
+    can_delegate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    rate_limit_per_minute: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    daily_tool_call_budget: Mapped[int] = mapped_column(Integer, nullable=False, default=500)
+    calls_today: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_spending_usd: Mapped[float] = mapped_column(Float, nullable=False, default=100.0)
+    spent_usd_today: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    consecutive_blocks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_consecutive_blocks: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    suspended_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     last_activity_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

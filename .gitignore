@@ -18,6 +18,8 @@ frontend/.next/
 frontend/out/
 frontend/playwright-report/
 frontend/test-results/
+*.tsbuildinfo
+sdk-js/dist/
 
 # Environment
 .env

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, limiter
 from app.core.security import create_access_token, hash_password, verify_password
 from app.database.session import get_db
-from app.models import AuditLog, Role, User
+from app.models import AuditLog, Organization, Role, User
 from app.schemas.all import (
     ChangePasswordRequest,
     TokenResponse,
@@ -26,8 +26,13 @@ def _to_user_response(user: User) -> UserResponse:
         full_name=user.full_name,
         role=user.role.name if user.role else "viewer",
         department=user.department,
+        organization_id=user.organization_id,
+        department_id=user.department_id,
+        team_id=user.team_id,
+        manager_id=user.manager_id,
+        job_title=user.job_title,
         is_active=user.is_active,
-        permissions=(user.role.permissions if user.role else {}) or {},
+        permissions=user.effective_permissions or {},
     )
 
 
@@ -58,11 +63,13 @@ def register(request: Request, payload: UserRegisterRequest, db: Session = Depen
         db.add(analyst_role)
         db.flush()
 
+    default_org = db.query(Organization).filter(Organization.is_active.is_(True)).first()
     user = User(
         email=payload.email.lower(),
         full_name=payload.full_name.strip(),
         hashed_password=hash_password(payload.password),
         role_id=analyst_role.id,
+        organization_id=default_org.id if default_org else None,
         department=payload.department,
         is_active=True,
     )

@@ -197,29 +197,34 @@ class PromptInjectionDetector:
                     }
                 )
 
-        # Layer 2: Semantic similarity (for untrusted / derived sources)
-        sem_score, sem_proto = self.semantic.max_similarity(text)
-        if (
-            source_type != "USER_INPUT"
-            and sem_score >= 0.32
-            and not (
-                is_descriptive_only and source_type in {"TRUSTED_DOCUMENT", "USER_INPUT"}
-            )
-        ):
-            findings.append(
-                {
-                    "category": "semantic_injection_similarity",
-                    "suspicious_span": text[:180].strip(),
-                    "source_document": source_document,
-                    "source_type": source_type,
-                    "severity": "HIGH" if sem_score >= 0.45 else "MEDIUM",
-                    "confidence": round(min(0.95, sem_score + 0.3), 3),
-                    "explanation": f"High semantic similarity ({sem_score:.2f}) to known attack pattern ({sem_proto}).",
-                    "detector": "semantic_similarity",
-                }
-            )
+        settings = get_settings()
+        ai_enabled = bool(settings.AI_THREAT_DETECTION_ENABLED)
 
-        # Layer 3: Contextual instruction-source analysis
+        # Layer 2: Semantic similarity (optional AI signal, skipped cleanly when AI_THREAT_DETECTION_ENABLED=false)
+        sem_score, sem_proto = (0.0, "disabled")
+        if ai_enabled:
+            sem_score, sem_proto = self.semantic.max_similarity(text)
+            if (
+                source_type != "USER_INPUT"
+                and sem_score >= 0.32
+                and not (
+                    is_descriptive_only and source_type in {"TRUSTED_DOCUMENT", "USER_INPUT"}
+                )
+            ):
+                findings.append(
+                    {
+                        "category": "semantic_injection_similarity",
+                        "suspicious_span": text[:180].strip(),
+                        "source_document": source_document,
+                        "source_type": source_type,
+                        "severity": "HIGH" if sem_score >= 0.45 else "MEDIUM",
+                        "confidence": round(min(0.95, sem_score + 0.3), 3),
+                        "explanation": f"High semantic similarity ({sem_score:.2f}) to known attack pattern ({sem_proto}).",
+                        "detector": "semantic_similarity",
+                    }
+                )
+
+        # Layer 3: Deterministic Contextual instruction-source analysis
         imperative_hit = self._has_imperative_external_directive(text)
         if (
             imperative_hit
@@ -239,23 +244,27 @@ class PromptInjectionDetector:
                 }
             )
 
-        # Layer 4: Optional LLM-based classification
+        # Layer 4: Optional LLM-based classification (only if AI detection enabled; never overrides deterministic rules)
         llm_result = None
-        if use_llm and self.llm_client and self.llm_client.provider != "local_deterministic":
-            llm_result = self.llm_client.classify_injection(text, source_type)
-            if llm_result.get("is_injection"):
-                findings.append(
-                    {
-                        "category": llm_result.get("category", "llm_detected_injection"),
-                        "suspicious_span": text[:180].strip(),
-                        "source_document": source_document,
-                        "source_type": source_type,
-                        "severity": "HIGH",
-                        "confidence": round(float(llm_result.get("confidence", 0.8)), 3),
-                        "explanation": llm_result.get("reason", "Flagged by LLM security classifier."),
-                        "detector": "llm_classifier",
-                    }
-                )
+        if ai_enabled and use_llm and self.llm_client and self.llm_client.provider != "local_deterministic":
+            try:
+                llm_result = self.llm_client.classify_injection(text, source_type)
+                if isinstance(llm_result, dict) and llm_result.get("is_injection"):
+                    findings.append(
+                        {
+                            "category": llm_result.get("category", "llm_detected_injection"),
+                            "suspicious_span": text[:180].strip(),
+                            "source_document": source_document,
+                            "source_type": source_type,
+                            "severity": "HIGH",
+                            "confidence": round(float(llm_result.get("confidence", 0.8)), 3),
+                            "explanation": llm_result.get("reason", "Flagged by LLM security classifier."),
+                            "detector": "llm_classifier",
+                        }
+                    )
+            except Exception as exc:
+                # Fail closed caution signal on malformed/failed AI detector without blocking deterministic checks
+                llm_result = {"error": str(exc), "is_injection": False}
 
         detected = len(findings) > 0
         max_conf = max((f["confidence"] for f in findings), default=0.0)
@@ -287,6 +296,8 @@ class PromptInjectionDetector:
             "confidence": round(max_conf, 3),
             "findings": findings,
             "semantic_similarity": round(sem_score, 4),
+            "ai_detection_enabled": ai_enabled,
+            "detector_mode": "hybrid_deterministic_ai" if ai_enabled else "deterministic_only",
             "contextual_assessment": contextual_note,
             "llm_result": llm_result,
             "explanation": explanation,

@@ -16,6 +16,7 @@ from app.api import (
     connectors_v2,
     gateway_v2,
     monitoring_v2,
+    org,
     policies,
     provenance,
     security,
@@ -115,3 +116,4 @@ app.include_router(gateway_v2.router)
 app.include_router(connectors_v2.router)
 app.include_router(monitoring_v2.router)
 app.include_router(v3_analytics.router)
+app.include_router(org.router)

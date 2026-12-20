@@ -8,7 +8,20 @@ Every proposed tool operation passes through the gateway before execution and is
 
 ---
 
-## What's New in AgentShield AI 3.0
+## What's New in AgentShield AI 4.0 (Enterprise Governance & Non-Bypassable Execution)
+
+1. **Deterministic Security Core & Capability Execution Tokens**:
+   - Supports `AI_THREAT_DETECTION_ENABLED=false` deterministic-only mode where rules, schemas, provenance taint, intent matching, DLP redaction, and policy rules operate with zero LLM dependency.
+   - `ToolSimulatorRegistry` requires single-use HMAC-SHA256 `GatewayAuthorizationContext` execution tokens bound to `ToolCall.executed == False` and exact SHA-256 payload hashes (`SecurityGatewayBypassError` otherwise).
+2. **Enterprise Organization & Intelligent Human Approvals (`/organization`, `/approvals`)**:
+   - Normalized `Organization`, `Department` (spending caps, restricted tools, destinations), `Team`, `EmployeeInvitation`, and 7 enterprise RBAC roles (`organization_owner`, `company_administrator`, `security_administrator`, `department_manager`, `authorized_approver`, `employee`, `developer`) + per-user permission overrides.
+   - Self-approval denial for employees/developers/analysts, manager hierarchy routing, multi-level dollar thresholds, delegation, escalation, cancellation, expiry/reminders, and in-app/SMTP/Slack/Teams notifications with safe authenticated links.
+3. **Agent Execution Control, Multi-Agent Security & Tamper-Evident Audit Chain**:
+   - Agent execution states (`ACTIVE`, `SUSPENDED`, `REVOKED`), auto-quarantine on repeated blocks, per-agent rate/budget/spend caps, `scan-tool-output` endpoint, explicit `AgentCommunicationRule` + isolated `/agent-handoff`, and SHA-256 hash-chained `AuditLog` verified via `GET /api/audit/verify-integrity`.
+4. **Expanded SDKs & Connectors**:
+   - Added TypeScript/JavaScript SDK (`sdk-js/`), expanded Python `agentshield_sdk/` (LangChain, LangGraph, CrewAI, AutoGen adapters + HMAC signing), and connector boundaries for GitHub, Cloud Storage, Slack/Teams webhooks alongside Gmail, Google Drive, Web Content (SSRF-guarded), and Custom APIs.
+
+## Previous Milestones (v3.0)
 
 1. **Multi-Environment API Resolution & Health Monitoring**:
    - Eliminated hardcoded LAN IP overrides in `frontend/.env.local`; [frontend/services/api.ts](frontend/services/api.ts) dynamically follows `localhost`, `127.0.0.1`, active LAN hosts, runtime `localStorage` overrides, or production `NEXT_PUBLIC_API_URL`.
@@ -144,7 +157,11 @@ print(result.decision)
 
 | Role | Email | Password | Capabilities |
 | :--- | :--- | :--- | :--- |
-| **Admin** | `admin@agentshield.local` | `AdminShield123!` | Full access: policies, agents, approvals, settings, profile |
+| **Admin** | `admin@agentshield.local` | `AdminShield123!` | Full access: policies, org governance, agents, approvals, settings |
+| **Department Manager** | `dept.manager@agentshield.local` | `ManagerShield123!` | Approves department requests, suspends agents, delegates approvals |
+| **Authorized Approver** | `approver@agentshield.local` | `ApproverShield123!` | Finance & compliance approval authority |
+| **Employee** | `employee@agentshield.local` | `EmployeeShield123!` | Safe agent tools; sensitive actions route to department manager |
+| **Developer** | `developer@agentshield.local` | `DeveloperShield123!` | SDK/API integration & attack lab without self-approval privilege |
 | **Analyst** | `analyst@agentshield.local` | `AnalystShield123!` | Monitoring, incidents, attack lab, approvals, reports |
 | **Researcher** | `demo@agentshield.local` | `DemoShield123!` | Agent Playground, Attack Lab, Approvals |
 

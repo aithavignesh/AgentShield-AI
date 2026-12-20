@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/primitives";
 import { apiFetch, getApiBase } from "@/services/api";
 
-type DocTab = "python" | "nodejs" | "langgraph" | "langchain" | "mcp" | "rest";
+type DocTab = "python" | "nodejs" | "langgraph" | "langchain" | "crewai" | "autogen" | "mcp" | "rest";
 
 function DeveloperPortalContent() {
   const searchParams = useSearchParams();
@@ -118,31 +118,24 @@ print(result.approval_request_id) # Present when REQUIRE_APPROVAL
 print(result.audit_reference)     # Append-only AuditLog UUID`,
     },
     nodejs: {
-      title: "Node.js / TypeScript Integration",
-      install: "Uses built-in Node 20+ fetch (no extra packages required)",
-      code: `const res = await fetch("${apiBase}/api/v2/gateway/tool-call", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-    "X-Agent-API-Key": process.env.AGENTSHIELD_API_KEY!,
-    "X-Request-Timestamp": String(Date.now() / 1000),
-  },
-  body: JSON.stringify({
-    request_id: crypto.randomUUID(),
-    tool_name: "email",
-    operation: "list_emails",
-    arguments: { folder: "inbox", limit: 5 },
-    context: {
-      user_request: "Read my latest emails",
-      data_sources: [],
-    },
-  }),
+      title: "Node.js / TypeScript SDK (agentshield-sdk)",
+      install: "Uses zero-dependency Node 18+ sdk-js package (HMAC-SHA256 signing included)",
+      code: `import { AgentShieldClient } from "agentshield-sdk";
+
+const shield = new AgentShieldClient({
+  baseUrl: "${apiBase}",
+  apiKey: process.env.AGENTSHIELD_API_KEY!,
+  signRequests: true,
 });
 
-const decision = await res.json();
-if (decision.decision !== "ALLOW") {
-  throw new Error(\`Blocked by AgentShield: \${decision.reason}\`);
-}`,
+const safeListEmails = shield.guardTool("email", "list_emails", async (args) => {
+  return await localEmailAdapter(args);
+});
+
+const res = await safeListEmails(
+  { folder: "inbox", limit: 5 },
+  { user_request: "Read my latest emails", data_sources: [] }
+);`,
     },
     langgraph: {
       title: "LangGraph StateGraph Tool Proxy",
@@ -150,7 +143,7 @@ if (decision.decision !== "ALLOW") {
       code: `from langgraph.graph import StateGraph, END
 from agentshield_sdk import AgentShieldClient
 
-shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY")
+shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY", sign_requests=True)
 
 def tool_node(state):
     res = shield.execute_tool(
@@ -165,22 +158,39 @@ def tool_node(state):
     return {"gateway_decision": res.model_dump()}`,
     },
     langchain: {
-      title: "LangChain Guarded Callable",
+      title: "LangChain Guarded StructuredTool",
       install: "pip install -e ./agentshield_sdk langchain-core",
-      code: `from agentshield_sdk import AgentShieldClient
+      code: `from agentshield_sdk import AgentShieldClient, as_langchain_tool
 
 shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY")
 
-guarded_send = shield.guard_callable(
+send_email_tool = as_langchain_tool(
+    shield,
     tool_name="email",
     operation="send_email",
+    description="Send corporate email after AgentShield verification",
     local_handler=lambda args: {"dispatched_to": args["recipient"]},
-)
-
-result = guarded_send(
-    {"recipient": "cfo@agentshield.local", "subject": "Report", "body": "Ready"},
-    {"user_request": "Send report to cfo@agentshield.local", "data_sources": []},
 )`,
+    },
+    crewai: {
+      title: "CrewAI Guarded Tool Adapter",
+      install: "pip install -e ./agentshield_sdk",
+      code: `from agentshield_sdk import AgentShieldClient, as_crewai_tool
+
+shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY")
+safe_github_issue = as_crewai_tool(shield, tool_name="github", operation="read_issue")
+
+res = safe_github_issue(user_request="Inspect open issue #14", owner="acme", repo="gateway", issue_number=14)`,
+    },
+    autogen: {
+      title: "AutoGen Guarded Function Registration",
+      install: "pip install -e ./agentshield_sdk",
+      code: `from agentshield_sdk import AgentShieldClient, as_autogen_function
+
+shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY")
+safe_cloud_read = as_autogen_function(shield, tool_name="cloud_storage", operation="read_object")
+
+# Register safe_cloud_read with AutoGen UserProxyAgent / ConversableAgent`,
     },
     mcp: {
       title: "MCP Server Gateway Configuration",
@@ -227,6 +237,9 @@ result = guarded_send(
     ["GET /api/v2/gateway/agent/{agent_id}", "Retrieve agent permissions, tools, and credential status"],
     ["GET /api/v2/gateway/actions", "Inspect gateway-intercepted actions & trace metadata"],
     ["GET /api/v2/gateway/tools", "Inspect registered tool schemas and policy modes"],
+    ["POST /api/v2/gateway/scan-tool-output", "Scan retrieved tool outputs for prompt-injection & leaks"],
+    ["POST /api/v2/gateway/agent-handoff", "Multi-agent delegated task handoff with permission isolation"],
+    ["POST /api/v2/gateway/agent/{id}/suspend", "Quarantine or reactivate an agent execution state"],
     ["GET /api/v2/gateway/health", "Verify runtime gateway health and fail-closed enforcement"],
   ];
 
@@ -301,9 +314,11 @@ result = guarded_send(
               {(
                 [
                   ["python", "Python SDK"],
-                  ["nodejs", "Node.js"],
+                  ["nodejs", "Node.js SDK"],
                   ["langgraph", "LangGraph"],
                   ["langchain", "LangChain"],
+                  ["crewai", "CrewAI"],
+                  ["autogen", "AutoGen"],
                   ["mcp", "MCP Config"],
                   ["rest", "REST API"],
                 ] as Array<[DocTab, string]>

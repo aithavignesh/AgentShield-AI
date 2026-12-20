@@ -47,6 +47,9 @@ class SecurityPolicy(Base, TimestampMixin):
     __tablename__ = "security_policies"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -54,7 +57,9 @@ class SecurityPolicy(Base, TimestampMixin):
     allowed_tools: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     restricted_tools: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     allowed_destinations: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    blocked_destinations: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     blocked_operations: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    absolute_blocked_operations: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     approval_required_actions: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     sensitive_classifications: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     block_untrusted_external_transfer: Mapped[bool] = mapped_column(
@@ -62,6 +67,12 @@ class SecurityPolicy(Base, TimestampMixin):
     )
     block_prompt_injection: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     fail_closed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    dlp_redact_sensitive_args: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    allow_self_approval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    approval_amount_threshold_usd: Mapped[float] = mapped_column(Float, default=500.0, nullable=False)
+    require_multi_level_above_usd: Mapped[float] = mapped_column(Float, default=2500.0, nullable=False)
+    allowed_hours_utc: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    department_restrictions: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
 
 
 class SecurityAssessment(Base, TimestampMixin):

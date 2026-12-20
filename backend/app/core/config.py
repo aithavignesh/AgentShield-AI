@@ -43,7 +43,8 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = ""
     LLM_TIMEOUT_SECONDS: int = 20
 
-    # Semantic similarity / embeddings
+    # Semantic similarity / embeddings & AI Threat Detection mode
+    AI_THREAT_DETECTION_ENABLED: bool = True
     ENABLE_SENTENCE_TRANSFORMERS: bool = False
     EMBEDDING_MODEL: str = "all-MiniLM-L6-v2"
 
@@ -53,15 +54,28 @@ class Settings(BaseSettings):
     MAX_UPLOAD_SIZE_BYTES: int = 5 * 1024 * 1024  # 5 MB
     REPLAY_WINDOW_SECONDS: int = 300
     APPROVAL_TTL_MINUTES: int = 60
+    EXECUTION_TOKEN_TTL_SECONDS: int = 60
+    DEFAULT_AGENT_RATE_LIMIT_PER_MIN: int = 60
+    DEFAULT_AGENT_DAILY_BUDGET: int = 500
+    DEFAULT_AGENT_SPEND_LIMIT_USD: float = 100.0
 
-    # Integration Encryption & Google OAuth 2.0 (Optional external credentials)
+    # Notification & Real-World Connector Credentials (Optional)
     INTEGRATION_ENCRYPTION_KEY: str = ""
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/v2/connectors/google/callback"
+    GITHUB_TOKEN: str = ""
+    SLACK_WEBHOOK_URL: str = ""
+    TEAMS_WEBHOOK_URL: str = ""
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = "security@agentshield.local"
 
     # Frontend
     NEXT_PUBLIC_API_URL: str = "http://localhost:8000"
+    FRONTEND_DASHBOARD_URL: str = "http://localhost:3000"
 
     @property
     def cors_origin_list(self) -> List[str]:

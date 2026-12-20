@@ -9,10 +9,55 @@ class AgentRegisterRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     description: str = Field(default="", max_length=1000)
     registered_tools: List[str] = Field(
-        default_factory=lambda: ["email", "file_manager", "database", "web_search", "web_content"]
+        default_factory=lambda: ["email", "file_manager", "database", "web_search", "web_content", "github", "cloud_storage"]
     )
     allowed_operations: List[str] = Field(default_factory=list)
     policy_config: Dict[str, Any] = Field(default_factory=dict)
+    department_id: Optional[str] = None
+    trust_tier: str = Field(default="STANDARD", pattern="^(LOW|STANDARD|TRUSTED|RESTRICTED)$")
+    can_delegate: bool = False
+    rate_limit_per_minute: int = Field(default=60, ge=1, le=2000)
+    daily_tool_call_budget: int = Field(default=500, ge=1, le=100000)
+    max_spending_usd: float = Field(default=1000.0, ge=0.0)
+
+
+class AgentSuspendRequest(BaseModel):
+    reason: str = Field(default="Suspended by security administrator", max_length=500)
+
+
+class AgentLimitsUpdateRequest(BaseModel):
+    rate_limit_per_minute: Optional[int] = Field(default=None, ge=1, le=2000)
+    daily_tool_call_budget: Optional[int] = Field(default=None, ge=1, le=100000)
+    max_spending_usd: Optional[float] = Field(default=None, ge=0.0)
+    max_consecutive_blocks: Optional[int] = Field(default=None, ge=1, le=100)
+    trust_tier: Optional[str] = Field(default=None, pattern="^(LOW|STANDARD|TRUSTED|RESTRICTED)$")
+    can_delegate: Optional[bool] = None
+
+
+class ToolOutputScanRequest(BaseModel):
+    tool_name: str = Field(min_length=1, max_length=64)
+    output_text: str = Field(min_length=1, max_length=50000)
+    source_type: str = Field(default="TOOL_OUTPUT", max_length=64)
+    session_id: Optional[str] = None
+
+
+class AgentCommRuleCreateRequest(BaseModel):
+    source_agent_id: str
+    target_agent_id: str
+    allowed: bool = True
+    allowed_operations: List[str] = Field(default_factory=list)
+    require_approval: bool = False
+
+
+class AgentHandoffRequest(BaseModel):
+    target_agent_id: str
+    user_request: str = Field(min_length=1, max_length=4000)
+    tool_name: str = Field(min_length=1, max_length=64)
+    operation: Optional[str] = Field(default=None, max_length=64)
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    parent_provenance_ids: List[str] = Field(default_factory=list)
+    influencing_text: str = Field(default="")
+    session_id: Optional[str] = None
 
 
 class DataSourceContextItem(BaseModel):

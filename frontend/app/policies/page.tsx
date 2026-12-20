@@ -29,12 +29,18 @@ export default function PoliciesPage() {
   const [allowedTools, setAllowedTools] = useState("");
   const [restrictedTools, setRestrictedTools] = useState("");
   const [allowedDestinations, setAllowedDestinations] = useState("");
+  const [blockedDestinations, setBlockedDestinations] = useState("");
   const [blockedOps, setBlockedOps] = useState("");
+  const [absoluteBlockedOps, setAbsoluteBlockedOps] = useState("");
   const [approvalOps, setApprovalOps] = useState("");
   const [sensitiveClasses, setSensitiveClasses] = useState("");
   const [blockUntrustedTransfer, setBlockUntrustedTransfer] = useState(true);
   const [blockPromptInjection, setBlockPromptInjection] = useState(true);
   const [failClosed, setFailClosed] = useState(true);
+  const [dlpRedact, setDlpRedact] = useState(true);
+  const [allowSelfApproval, setAllowSelfApproval] = useState(false);
+  const [approvalThresholdUsd, setApprovalThresholdUsd] = useState("500");
+  const [multiLevelUsd, setMultiLevelUsd] = useState("2500");
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(
     null
   );
@@ -64,12 +70,18 @@ export default function PoliciesPage() {
           allowed_tools: splitCsv(allowedTools),
           restricted_tools: splitCsv(restrictedTools),
           allowed_destinations: splitCsv(allowedDestinations),
+          blocked_destinations: splitCsv(blockedDestinations),
           blocked_operations: splitCsv(blockedOps),
+          absolute_blocked_operations: splitCsv(absoluteBlockedOps),
           approval_required_actions: splitCsv(approvalOps),
           sensitive_classifications: splitCsv(sensitiveClasses),
           block_untrusted_external_transfer: blockUntrustedTransfer,
           block_prompt_injection: blockPromptInjection,
           fail_closed: failClosed,
+          dlp_redact_sensitive_args: dlpRedact,
+          allow_self_approval: allowSelfApproval,
+          approval_amount_threshold_usd: Number(approvalThresholdUsd) || 500,
+          require_multi_level_above_usd: Number(multiLevelUsd) || 2500,
         }),
       }),
   });
@@ -79,12 +91,18 @@ export default function PoliciesPage() {
     setAllowedTools(activePolicy.allowed_tools.join(", "));
     setRestrictedTools(activePolicy.restricted_tools.join(", "));
     setAllowedDestinations(activePolicy.allowed_destinations.join(", "));
+    setBlockedDestinations((activePolicy.blocked_destinations || []).join(", "));
     setBlockedOps(activePolicy.blocked_operations.join(", "));
+    setAbsoluteBlockedOps((activePolicy.absolute_blocked_operations || []).join(", "));
     setApprovalOps(activePolicy.approval_required_actions.join(", "));
     setSensitiveClasses(activePolicy.sensitive_classifications.join(", "));
     setBlockUntrustedTransfer(activePolicy.block_untrusted_external_transfer);
     setBlockPromptInjection(activePolicy.block_prompt_injection);
     setFailClosed(activePolicy.fail_closed);
+    setDlpRedact(activePolicy.dlp_redact_sensitive_args ?? true);
+    setAllowSelfApproval(activePolicy.allow_self_approval ?? false);
+    setApprovalThresholdUsd(String(activePolicy.approval_amount_threshold_usd ?? 500));
+    setMultiLevelUsd(String(activePolicy.require_multi_level_above_usd ?? 2500));
   }, [activePolicy]);
 
   const splitCsv = (val: string) =>
@@ -101,12 +119,18 @@ export default function PoliciesPage() {
           allowed_tools: splitCsv(allowedTools),
           restricted_tools: splitCsv(restrictedTools),
           allowed_destinations: splitCsv(allowedDestinations),
+          blocked_destinations: splitCsv(blockedDestinations),
           blocked_operations: splitCsv(blockedOps),
+          absolute_blocked_operations: splitCsv(absoluteBlockedOps),
           approval_required_actions: splitCsv(approvalOps),
           sensitive_classifications: splitCsv(sensitiveClasses),
           block_untrusted_external_transfer: blockUntrustedTransfer,
           block_prompt_injection: blockPromptInjection,
           fail_closed: failClosed,
+          dlp_redact_sensitive_args: dlpRedact,
+          allow_self_approval: allowSelfApproval,
+          approval_amount_threshold_usd: Number(approvalThresholdUsd) || 500,
+          require_multi_level_above_usd: Number(multiLevelUsd) || 2500,
         }),
       }),
     onSuccess: (updated) => {
@@ -241,9 +265,59 @@ export default function PoliciesPage() {
                   className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                 />
               </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-foreground">
+                  Prohibited Destinations (hard block)
+                </label>
+                <input
+                  type="text"
+                  value={blockedDestinations}
+                  onChange={(e) => setBlockedDestinations(e.target.value)}
+                  placeholder="@evil.example, pastebin.com"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-foreground">
+                  Absolute Prohibited Operations (never overridable)
+                </label>
+                <input
+                  type="text"
+                  value={absoluteBlockedOps}
+                  onChange={(e) => setAbsoluteBlockedOps(e.target.value)}
+                  placeholder="database.delete_record, cloud_storage.delete_bucket"
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-foreground">
+                  Approval Amount Threshold (USD)
+                </label>
+                <input
+                  type="number"
+                  value={approvalThresholdUsd}
+                  onChange={(e) => setApprovalThresholdUsd(e.target.value)}
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-foreground">
+                  Multi-Level Approval Above (USD)
+                </label>
+                <input
+                  type="number"
+                  value={multiLevelUsd}
+                  onChange={(e) => setMultiLevelUsd(e.target.value)}
+                  className="h-9 w-full rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground focus:border-[#C62828] focus:outline-none"
+                />
+              </div>
             </div>
 
-            <div className="mt-5 grid gap-3 border-t border-border pt-5 md:grid-cols-3">
+            <div className="mt-5 grid gap-3 border-t border-border pt-5 md:grid-cols-5">
               <label className="flex cursor-pointer items-center gap-2.5 rounded-md border border-border bg-surface-subtle p-3 text-xs text-foreground">
                 <input
                   type="checkbox"
@@ -251,7 +325,7 @@ export default function PoliciesPage() {
                   onChange={(e) => setBlockUntrustedTransfer(e.target.checked)}
                   className="h-4 w-4 accent-[#C62828]"
                 />
-                Block Untrusted External Transfers
+                Block Untrusted Transfers
               </label>
               <label className="flex cursor-pointer items-center gap-2.5 rounded-md border border-border bg-surface-subtle p-3 text-xs text-foreground">
                 <input
@@ -260,7 +334,7 @@ export default function PoliciesPage() {
                   onChange={(e) => setBlockPromptInjection(e.target.checked)}
                   className="h-4 w-4 accent-[#C62828]"
                 />
-                Block Detected Prompt Injections
+                Block Prompt Injections
               </label>
               <label className="flex cursor-pointer items-center gap-2.5 rounded-md border border-border bg-surface-subtle p-3 text-xs text-foreground">
                 <input
@@ -269,7 +343,25 @@ export default function PoliciesPage() {
                   onChange={(e) => setFailClosed(e.target.checked)}
                   className="h-4 w-4 accent-[#C62828]"
                 />
-                Fail-Closed on Analyzer Errors
+                Fail-Closed Gateway
+              </label>
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-md border border-border bg-surface-subtle p-3 text-xs text-foreground">
+                <input
+                  type="checkbox"
+                  checked={dlpRedact}
+                  onChange={(e) => setDlpRedact(e.target.checked)}
+                  className="h-4 w-4 accent-[#C62828]"
+                />
+                DLP Payload Redaction
+              </label>
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-md border border-border bg-surface-subtle p-3 text-xs text-foreground">
+                <input
+                  type="checkbox"
+                  checked={allowSelfApproval}
+                  onChange={(e) => setAllowSelfApproval(e.target.checked)}
+                  className="h-4 w-4 accent-[#C62828]"
+                />
+                Allow Self-Approval
               </label>
             </div>
           </div>

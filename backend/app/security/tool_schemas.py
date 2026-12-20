@@ -55,6 +55,20 @@ class WebFetchArgs(BaseModel):
     url: str = Field(min_length=7, max_length=1000)
 
 
+class GitHubRepoArgs(BaseModel):
+    owner: str | None = None
+    repo: str = Field(default="", max_length=200)
+    issue_number: int | None = None
+    tag_name: str | None = None
+    notes: str | None = None
+
+
+class CloudStorageArgs(BaseModel):
+    bucket: str = Field(min_length=2, max_length=120)
+    object_key: str = Field(default="", max_length=255)
+    content: str = Field(default="", max_length=5000)
+
+
 # Map shorthand external tool names (e.g. "send_email") to canonical (tool_name, operation)
 SHORTHAND_TOOL_MAP: Dict[str, Tuple[str, str]] = {
     "list_emails": ("email", "list_emails"),
@@ -73,6 +87,13 @@ SHORTHAND_TOOL_MAP: Dict[str, Tuple[str, str]] = {
     "delete_record": ("database", "delete_record"),
     "search_web": ("web_search", "search_web"),
     "fetch_url": ("web_content", "fetch_url"),
+    "list_repos": ("github", "list_repos"),
+    "read_issue": ("github", "read_issue"),
+    "create_release": ("github", "create_release"),
+    "list_buckets": ("cloud_storage", "list_buckets"),
+    "read_object": ("cloud_storage", "read_object"),
+    "write_object": ("cloud_storage", "write_object"),
+    "delete_bucket": ("cloud_storage", "delete_bucket"),
 }
 
 SCHEMA_REGISTRY = {
@@ -90,6 +111,11 @@ SCHEMA_REGISTRY = {
     ("database", "delete_record"): DbReadArgs,
     ("web_search", "search_web"): WebSearchArgs,
     ("web_content", "fetch_url"): WebFetchArgs,
+    ("github", "read_issue"): GitHubRepoArgs,
+    ("github", "create_release"): GitHubRepoArgs,
+    ("cloud_storage", "read_object"): CloudStorageArgs,
+    ("cloud_storage", "write_object"): CloudStorageArgs,
+    ("cloud_storage", "delete_bucket"): CloudStorageArgs,
 }
 
 

@@ -197,6 +197,14 @@ test("AgentShield AI red-and-white enterprise UI/UX full end-to-end, theme & res
   await expect(page.getByText("email.send_email")).toBeVisible({ timeout: 10000 });
 
   // 12. Policy Management + Policy Simulator
+  // 11.5 Organization & Governance
+  await nav.getByRole("link", { name: "Organization" }).click();
+  await expect(page).toHaveURL(/\/organization/);
+  await expect(page.getByText(/Acme Cyber Defense Corp/i)).toBeVisible({ timeout: 10000 });
+  await expect(page.getByText(/Reporting Hierarchy & Employee Directory/i)).toBeVisible();
+  await assertNoHorizontalOverflow(page, "Organization 1440");
+
+  // 12. Policy Management & Simulator
   await nav.getByRole("link", { name: "Policy Management" }).click();
   await expect(page).toHaveURL(/\/policies/);
   await expect(page.getByText(/Default Zero-Trust Agent Policy/i)).toBeVisible();
@@ -227,6 +235,8 @@ test("AgentShield AI red-and-white enterprise UI/UX full end-to-end, theme & res
   await nav.getByRole("link", { name: "Audit & Reports" }).click();
   await expect(page).toHaveURL(/\/audit/);
   await expect(page.getByRole("button", { name: /Export CSV/i })).toBeVisible();
+  await page.getByRole("button", { name: /Verify Hash Chain/i }).click();
+  await expect(page.getByText(/Audit Chain Integrity:/i)).toBeVisible({ timeout: 10000 });
   await page.screenshot({ path: path.join(shotsDir, "13_audit_logs.png") });
 
   // 16. Developer Portal + Live Connection Test + Sandbox

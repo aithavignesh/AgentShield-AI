@@ -1,7 +1,10 @@
 """Fail-closed Python client for AgentShield AI 2.0 Universal Runtime Security Gateway."""
 
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Optional, Union
+import hashlib
+import hmac
+import json
+from typing import Any, Callable, Dict, List, Optional, Union
 import uuid
 
 import httpx
@@ -35,6 +38,8 @@ class AgentShieldClient:
         *,
         timeout_seconds: float = 15.0,
         raise_on_block: bool = False,
+        sign_requests: bool = False,
+        agent_id: Optional[str] = None,
         transport: Optional[httpx.BaseTransport] = None,
     ) -> None:
         if not base_url or not base_url.strip():
@@ -46,6 +51,8 @@ class AgentShieldClient:
         self.api_key = api_key.strip()
         self.timeout_seconds = timeout_seconds
         self.raise_on_block = raise_on_block
+        self.sign_requests = sign_requests
+        self.agent_id = agent_id
         self._client = httpx.Client(
             base_url=self.base_url,
             timeout=self.timeout_seconds,
@@ -61,24 +68,35 @@ class AgentShieldClient:
     def __exit__(self, *_args) -> None:
         self.close()
 
-    def _headers(self) -> Dict[str, str]:
-        return {
+    def _headers(self, *, request_id: Optional[str] = None, payload_hash: Optional[str] = None) -> Dict[str, str]:
+        ts = str(datetime.now(timezone.utc).timestamp())
+        headers = {
             "X-Agent-API-Key": self.api_key,
-            "X-Request-Timestamp": str(datetime.now(timezone.utc).timestamp()),
+            "X-Request-Timestamp": ts,
             "Content-Type": "application/json",
         }
+        if self.sign_requests and request_id and payload_hash:
+            sig = hmac.new(
+                self.api_key.encode("utf-8"),
+                f"{ts}:{request_id}:{payload_hash}".encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            headers["X-Request-Signature"] = f"sha256={sig}"
+        return headers
 
     def _request(
         self,
         method: str,
         path: str,
         json_body: Optional[Dict[str, Any]] = None,
+        *,
+        extra_headers: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         try:
             resp = self._client.request(
                 method,
                 path,
-                headers=self._headers(),
+                headers=extra_headers or self._headers(),
                 json=json_body,
             )
         except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError, httpx.HTTPError) as exc:
@@ -182,8 +200,9 @@ class AgentShieldClient:
         except ValidationError as exc:
             raise AgentShieldValidationError(f"Invalid context: {exc}") from exc
 
+        req_id = request_id or str(uuid.uuid4())
         req_payload = {
-            "request_id": request_id or str(uuid.uuid4()),
+            "request_id": req_id,
             "idempotency_key": idempotency_key,
             "tool_name": tool_name.strip(),
             "operation": operation,
@@ -191,7 +210,23 @@ class AgentShieldClient:
             "context": ctx.model_dump(),
         }
 
-        raw = self._request("POST", endpoint, json_body=req_payload)
+        extra_headers = None
+        if self.sign_requests and self.agent_id:
+            canon = json.dumps(
+                {
+                    "tool_name": tool_name.strip(),
+                    "operation": operation or tool_name.strip(),
+                    "arguments": arguments or {},
+                    "policy_version": 1,
+                    "agent_id": self.agent_id,
+                },
+                sort_keys=True,
+                default=str,
+            )
+            req_hash = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+            extra_headers = self._headers(request_id=req_id, payload_hash=req_hash)
+
+        raw = self._request("POST", endpoint, json_body=req_payload, extra_headers=extra_headers)
         result = GatewayDecisionResult(**raw)
 
         if self.raise_on_block and result.is_blocked:
@@ -200,6 +235,84 @@ class AgentShieldClient:
                 result=result,
             )
         return result
+
+    @classmethod
+    def register_agent(
+        cls,
+        *,
+        base_url: str,
+        user_jwt: str,
+        name: str,
+        description: str = "",
+        registered_tools: Optional[List[str]] = None,
+        allowed_operations: Optional[List[str]] = None,
+        transport: Optional[httpx.BaseTransport] = None,
+    ) -> Dict[str, Any]:
+        """Register an external agent using a user's JWT and return creation payload including one-time api_key."""
+        try:
+            with httpx.Client(base_url=base_url.rstrip("/"), timeout=15.0, transport=transport) as c:
+                resp = c.post(
+                    "/api/v2/gateway/register-agent",
+                    headers={"Authorization": f"Bearer {user_jwt}", "Content-Type": "application/json"},
+                    json={
+                        "name": name,
+                        "description": description,
+                        "registered_tools": registered_tools or ["email", "file_manager", "database", "web_search"],
+                        "allowed_operations": allowed_operations or [],
+                    },
+                )
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.HTTPError as exc:
+            raise AgentShieldUnavailableError(f"Agent registration failed: {exc}") from exc
+
+    def scan_tool_output(
+        self,
+        *,
+        tool_name: str,
+        output_text: str,
+        source_type: str = "TOOL_OUTPUT",
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Scan retrieved tool outputs for embedded prompt injections or sensitive leaks before reasoning."""
+        return self._request(
+            "POST",
+            "/api/v2/gateway/scan-tool-output",
+            json_body={
+                "tool_name": tool_name,
+                "output_text": output_text,
+                "source_type": source_type,
+                "session_id": session_id,
+            },
+        )
+
+    def request_handoff(
+        self,
+        *,
+        target_agent_id: str,
+        user_request: str,
+        tool_name: str,
+        operation: Optional[str] = None,
+        arguments: Optional[Dict[str, Any]] = None,
+        parent_provenance_ids: Optional[List[str]] = None,
+        influencing_text: str = "",
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Request a gateway-enforced multi-agent delegation handoff to target_agent_id."""
+        return self._request(
+            "POST",
+            "/api/v2/gateway/agent-handoff",
+            json_body={
+                "target_agent_id": target_agent_id,
+                "user_request": user_request,
+                "tool_name": tool_name,
+                "operation": operation,
+                "arguments": arguments or {},
+                "parent_provenance_ids": parent_provenance_ids or [],
+                "influencing_text": influencing_text,
+                "session_id": session_id,
+            },
+        )
 
     def guard_callable(
         self,

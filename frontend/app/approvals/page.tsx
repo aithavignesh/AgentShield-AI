@@ -20,6 +20,7 @@ export default function ApprovalsPage() {
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [comments, setComments] = useState<Record<string, string>>({});
+  const [delegateUserId, setDelegateUserId] = useState<Record<string, string>>({});
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<{
     id: string;
@@ -35,6 +36,11 @@ export default function ApprovalsPage() {
       ),
   });
 
+  const employeesQuery = useQuery<{ items: Array<{ id: string; email: string; full_name: string; role: string }> }>({
+    queryKey: ["org-employees-mini"],
+    queryFn: () => apiFetch("/api/org/employees"),
+  });
+
   const decideMutation = useMutation({
     mutationFn: ({
       id,
@@ -45,14 +51,16 @@ export default function ApprovalsPage() {
       action: "approve" | "reject" | "revoke";
       comment: string;
     }) =>
-      apiFetch(`/api/approvals/${id}/${action}`, {
+      apiFetch<Record<string, unknown>>(`/api/approvals/${id}/${action}`, {
         method: "POST",
         body: JSON.stringify({ comment }),
       }),
-    onSuccess: (_data, vars) => {
+    onSuccess: (data: Record<string, unknown>, vars) => {
       const msg =
         vars.action === "approve"
-          ? "Action approved, payload hash verified, and executed in simulator."
+          ? data?.status === "PENDING"
+            ? `Level approved (${data.current_level}/${data.required_levels}); awaiting executive escalation review.`
+            : "Action approved, payload hash verified, and executed in simulator."
           : `Approval request ${vars.action}ed.`;
       setBanner({ ok: true, text: msg });
       toast({
@@ -70,13 +78,51 @@ export default function ApprovalsPage() {
     },
   });
 
+  const workflowActionMutation = useMutation({
+    mutationFn: ({
+      id,
+      op,
+      body,
+    }: {
+      id: string;
+      op: "delegate" | "escalate" | "cancel";
+      body: Record<string, unknown>;
+    }) =>
+      apiFetch(`/api/approvals/${id}/${op}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (_data, vars) => {
+      toast({ title: `Request ${vars.op}d`, description: `Approval ${vars.id.slice(0, 8)} updated.`, kind: "success" });
+      approvalsQuery.refetch();
+    },
+    onError: (err) => toast({ title: "Workflow action failed", description: (err as Error).message, kind: "error" }),
+  });
+
+  const reminderMutation = useMutation({
+    mutationFn: () => apiFetch<{ reminders_sent: number; expired_count: number }>("/api/approvals/process-reminders", { method: "POST" }),
+    onSuccess: (res) => {
+      toast({
+        title: "Reminders & TTL processed",
+        description: `Sent ${res.reminders_sent} reminder(s), expired ${res.expired_count} stale request(s).`,
+        kind: "info",
+      });
+      approvalsQuery.refetch();
+    },
+  });
+
   return (
     <AppShell
       title="Approval Center"
-      subtitle="Human-in-the-loop review bound to exact SHA-256 payload hash, agent identity, policy version, and TTL"
+      subtitle="Manager-routed, multi-level HITL approvals bound to SHA-256 payload hash, agent identity, policy version, and TTL"
+      actions={
+        <Button variant="secondary" size="sm" onClick={() => reminderMutation.mutate()} loading={reminderMutation.isPending}>
+          Process Reminders &amp; Expiry
+        </Button>
+      }
     >
       <div className="mb-5 flex flex-wrap gap-1.5">
-        {["", "PENDING", "APPROVED", "REJECTED", "INVALIDATED", "EXPIRED", "REVOKED"].map(
+        {["", "PENDING", "APPROVED", "REJECTED", "CANCELLED", "INVALIDATED", "EXPIRED", "REVOKED"].map(
           (st) => (
             <button
               key={st || "ALL"}
@@ -140,7 +186,7 @@ export default function ApprovalsPage() {
                 </span>
               </div>
 
-              <div className="mt-4 grid gap-3 text-xs md:grid-cols-3">
+              <div className="mt-4 grid gap-3 text-xs md:grid-cols-4">
                 <div className="rounded-md border border-border bg-surface-subtle p-3">
                   <span className="font-medium text-foreground">
                     Origin &amp; Destination
@@ -149,6 +195,20 @@ export default function ApprovalsPage() {
                   <p className="mt-0.5 text-muted">
                     Destination: {item.destination || "Internal / N/A"}
                   </p>
+                </div>
+                <div className="rounded-md border border-border bg-surface-subtle p-3">
+                  <span className="font-medium text-foreground">
+                    Manager Routing &amp; SLA
+                  </span>
+                  <p className="mt-1 text-muted">
+                    Approver: {item.assigned_approver_email || "Any Authorized Approver"}
+                  </p>
+                  <p className="mt-0.5 text-muted">
+                    Level: {item.current_level ?? 1}/{item.required_levels ?? 1} · {item.approval_category || "POLICY"} · ${(item.amount_usd ?? 0).toLocaleString()}
+                  </p>
+                  {item.routing_reason && (
+                    <p className="mt-0.5 text-[11px] text-subtle">{item.routing_reason}</p>
+                  )}
                 </div>
                 <div className="rounded-md border border-border bg-surface-subtle p-3">
                   <span className="font-medium text-foreground">Action Payload</span>
@@ -160,7 +220,7 @@ export default function ApprovalsPage() {
                   <span className="font-medium text-foreground">Execution State</span>
                   <p className="mt-1 text-muted">Status: {item.execution_status}</p>
                   <p className="mt-0.5 text-muted">
-                    Executed: {item.executed ? "YES (Simulated)" : "NO"}
+                    Executed: {item.executed ? "YES (Simulated)" : "NO"} · Reminders: {item.reminder_count ?? 0}
                   </p>
                 </div>
               </div>
@@ -222,6 +282,58 @@ export default function ApprovalsPage() {
                     <ShieldOff className="h-3.5 w-3.5" />
                     Revoke
                   </Button>
+                  <div className="flex w-full flex-wrap items-center gap-2 pt-1">
+                    <select
+                      value={delegateUserId[item.id] || ""}
+                      onChange={(e) => setDelegateUserId((p) => ({ ...p, [item.id]: e.target.value }))}
+                      className="h-8 rounded-md border border-border bg-surface-subtle px-2 text-xs text-foreground"
+                    >
+                      <option value="">Delegate to colleague/approver...</option>
+                      {(employeesQuery.data?.items || []).map((emp) => (
+                        <option key={emp.id} value={emp.id}>{emp.full_name} ({emp.role})</option>
+                      ))}
+                    </select>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!delegateUserId[item.id]}
+                      onClick={() =>
+                        workflowActionMutation.mutate({
+                          id: item.id,
+                          op: "delegate",
+                          body: { delegate_to_user_id: delegateUserId[item.id], reason: comments[item.id] || "Delegated review" },
+                        })
+                      }
+                    >
+                      Delegate
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        workflowActionMutation.mutate({
+                          id: item.id,
+                          op: "escalate",
+                          body: { reason: comments[item.id] || "Escalated for executive review" },
+                        })
+                      }
+                    >
+                      Escalate
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        workflowActionMutation.mutate({
+                          id: item.id,
+                          op: "cancel",
+                          body: { reason: comments[item.id] || "Cancelled" },
+                        })
+                      }
+                    >
+                      Cancel
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 item.decision_record && (

@@ -50,11 +50,10 @@ def get_current_user(
 
 
 def require_permission(permission_key: str):
-    """Enforce server-side role permission check."""
+    """Enforce server-side role permission check (role + per-user overrides)."""
 
     def _checker(current_user: User = Depends(get_current_user)) -> User:
-        role = current_user.role
-        perms = (role.permissions if role else {}) or {}
+        perms = current_user.effective_permissions or {}
         if not perms.get(permission_key, False):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

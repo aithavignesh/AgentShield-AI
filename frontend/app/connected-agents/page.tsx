@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowRight, Cpu, Plug, Search } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import {
@@ -13,9 +13,11 @@ import {
   MetricTile,
 } from "@/components/ui/primitives";
 import { apiFetch } from "@/services/api";
+import { useToast } from "@/components/ui/ToastProvider";
 import { AgentHealthTelemetry, ExternalAgent } from "@/types";
 
 export default function ConnectedAgentsPage() {
+  const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
 
@@ -23,6 +25,24 @@ export default function ConnectedAgentsPage() {
     queryKey: ["connected-agents"],
     queryFn: () => apiFetch("/api/v2/gateway/agents"),
     refetchInterval: 10000,
+  });
+
+  const controlMutation = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: "suspend" | "reactivate" }) =>
+      apiFetch(`/api/v2/gateway/agent/${id}/${action}`, {
+        method: "POST",
+        body: action === "suspend" ? JSON.stringify({ reason: "Manual SOC quarantine" }) : undefined,
+      }),
+    onSuccess: (_d, vars) => {
+      toast({
+        title: vars.action === "suspend" ? "Agent Suspended" : "Agent Reactivated",
+        description: `Execution control updated for agent ${vars.id.slice(0, 8)}.`,
+        kind: vars.action === "suspend" ? "info" : "success",
+      });
+      agentsQuery.refetch();
+    },
+    onError: (err) =>
+      toast({ title: "Control update failed", description: (err as Error).message, kind: "error" }),
   });
 
   const healthQuery = useQuery<{ items: AgentHealthTelemetry[] }>({
@@ -122,10 +142,11 @@ export default function ConnectedAgentsPage() {
                 <th className="px-5 py-2.5 font-medium">Framework</th>
                 <th className="px-5 py-2.5 font-medium">Credential</th>
                 <th className="px-5 py-2.5 font-medium">Registered Tools</th>
+                <th className="px-5 py-2.5 font-medium">Budget / Tier</th>
                 <th className="px-5 py-2.5 font-medium">Risk Score</th>
-                <th className="px-5 py-2.5 font-medium">Status</th>
+                <th className="px-5 py-2.5 font-medium">Execution State</th>
                 <th className="px-5 py-2.5 font-medium">Last Activity</th>
-                <th className="px-5 py-2.5 font-medium text-right">Details</th>
+                <th className="px-5 py-2.5 font-medium text-right">Control &amp; Inspect</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -154,6 +175,9 @@ export default function ConnectedAgentsPage() {
                       <td className="px-5 py-2 font-mono text-[11px] text-muted">
                         {agent.registered_tools.join(", ")}
                       </td>
+                      <td className="px-5 py-2 font-mono text-[11px] text-muted">
+                        {agent.calls_today ?? 0}/{agent.daily_tool_call_budget ?? 500} · {agent.trust_tier || "STANDARD"}
+                      </td>
                       <td className="px-5 py-2 font-mono text-[11px]">
                         {h ? (
                           <span className="font-semibold text-foreground">
@@ -164,7 +188,7 @@ export default function ConnectedAgentsPage() {
                         )}
                       </td>
                       <td className="px-5 py-2">
-                        <DecisionBadge decision={agent.status} />
+                        <DecisionBadge decision={agent.execution_state || agent.status} />
                       </td>
                       <td className="px-5 py-2 text-muted">
                         {agent.last_activity_at
@@ -172,13 +196,32 @@ export default function ConnectedAgentsPage() {
                           : "Never"}
                       </td>
                       <td className="px-5 py-2 text-right">
-                        <Link
-                          href={`/connected-agents/${agent.id}`}
-                          className="inline-flex items-center gap-1 font-medium text-[#C62828] hover:underline dark:text-[#f87171]"
-                        >
-                          Inspect
-                          <ArrowRight className="h-3 w-3" />
-                        </Link>
+                        <div className="inline-flex items-center gap-2">
+                          {agent.status === "ACTIVE" && (agent.execution_state || "ACTIVE") === "ACTIVE" ? (
+                            <button
+                              type="button"
+                              onClick={() => controlMutation.mutate({ id: agent.id, action: "suspend" })}
+                              className="text-[11px] font-medium text-[#D97706] hover:underline"
+                            >
+                              Suspend
+                            </button>
+                          ) : agent.execution_state === "SUSPENDED" ? (
+                            <button
+                              type="button"
+                              onClick={() => controlMutation.mutate({ id: agent.id, action: "reactivate" })}
+                              className="text-[11px] font-medium text-[#16A34A] hover:underline"
+                            >
+                              Reactivate
+                            </button>
+                          ) : null}
+                          <Link
+                            href={`/connected-agents/${agent.id}`}
+                            className="inline-flex items-center gap-1 font-medium text-[#C62828] hover:underline dark:text-[#f87171]"
+                          >
+                            Inspect
+                            <ArrowRight className="h-3 w-3" />
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );

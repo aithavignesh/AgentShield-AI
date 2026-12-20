@@ -2,7 +2,7 @@
 
 import React, { Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowUpDown,
   ChevronDown,
@@ -10,6 +10,7 @@ import {
   Download,
   FileSearch,
   Search,
+  ShieldCheck,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import {
@@ -54,6 +55,16 @@ function AuditLogsContent() {
     queryFn: () => apiFetch(`/api/audit?${buildParams(true).toString()}`),
   });
 
+  const integrityMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{
+        verified: boolean;
+        total_records: number;
+        hashed_records: number;
+        tampered_count: number;
+      }>("/api/audit/verify-integrity"),
+  });
+
   const sortedItems = useMemo(() => {
     const rows = [...(auditQuery.data?.items || [])];
     rows.sort((a, b) => {
@@ -85,6 +96,15 @@ function AuditLogsContent() {
           <Button
             variant="secondary"
             size="sm"
+            loading={integrityMutation.isPending}
+            onClick={() => integrityMutation.mutate()}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Verify Hash Chain
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => downloadSecurityReport("7d", "html")}
           >
             <Download className="h-3.5 w-3.5" />
@@ -102,6 +122,20 @@ function AuditLogsContent() {
       }
     >
       <Card className="mb-5 p-3.5">
+        {integrityMutation.data && (
+          <div
+            className={`mb-3 rounded-md border px-3 py-2 text-xs ${
+              integrityMutation.data.verified
+                ? "border-[#16A34A]/30 bg-[#16A34A]/10 text-[#16A34A] dark:text-[#4ade80]"
+                : "border-[#DC4545]/30 bg-[#DC4545]/10 text-[#DC4545]"
+            }`}
+          >
+            Audit Chain Integrity:{" "}
+            <strong>{integrityMutation.data.verified ? "VERIFIED" : "TAMPER DETECTED"}</strong>{" "}
+            · {integrityMutation.data.hashed_records} hash-chained records checked ·{" "}
+            {integrityMutation.data.tampered_count} mismatch(es)
+          </div>
+        )}
         <div className="grid gap-2.5 md:grid-cols-6">
           <div className="relative md:col-span-2">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-subtle" />
@@ -261,11 +295,16 @@ function AuditLogsContent() {
                       {isOpen && (
                         <tr className="bg-canvas">
                           <td colSpan={7} className="px-8 py-3">
-                            <div className="mb-1.5 flex items-center justify-between text-[11px] text-muted">
+                            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
                               <span>
                                 Event: <strong className="text-foreground">{row.event_type}</strong> ·
                                 Origin: <strong className="text-foreground">{row.origin_source || "—"}</strong>
                               </span>
+                              {row.record_hash && (
+                                <span className="font-mono text-[10px] text-subtle">
+                                  SHA-256: {row.record_hash.slice(0, 18)}…
+                                </span>
+                              )}
                             </div>
                             <pre className="overflow-x-auto rounded border border-border bg-surface p-3 font-mono text-[11px] text-foreground">
                               {JSON.stringify(row.details, null, 2)}

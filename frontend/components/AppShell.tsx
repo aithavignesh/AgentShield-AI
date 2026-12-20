@@ -20,6 +20,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
@@ -68,6 +69,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
   {
     title: "Governance & Policy",
     items: [
+      { href: "/organization", label: "Organization", section: "Governance", icon: Network },
       { href: "/tool-inventory", label: "Tool Inventory", section: "Governance", icon: Wrench },
       { href: "/policies", label: "Policy Management", section: "Governance", icon: Sliders },
       { href: "/approvals", label: "Human Approvals", section: "Governance", icon: CheckSquare },

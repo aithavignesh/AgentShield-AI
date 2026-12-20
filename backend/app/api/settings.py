@@ -111,7 +111,18 @@ def system_health(
         "database_status": "CONNECTED" if db_ok else "ERROR",
         "database_backend": "SQLite" if settings.is_sqlite else "PostgreSQL",
         "gateway_fail_closed": settings.GATEWAY_FAIL_CLOSED,
+        "ai_threat_detection_enabled": settings.AI_THREAT_DETECTION_ENABLED,
         "sentence_transformers_enabled": settings.ENABLE_SENTENCE_TRANSFORMERS,
+        "notifications_configured": {
+            "in_app": True,
+            "smtp_email": bool(settings.SMTP_HOST and settings.SMTP_FROM_EMAIL),
+            "slack_webhook": bool(settings.SLACK_WEBHOOK_URL),
+            "teams_webhook": bool(settings.TEAMS_WEBHOOK_URL),
+        },
+        "connectors_configured": {
+            "github_token": bool(settings.GITHUB_TOKEN),
+            "google_oauth": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
+        },
         "llm_health": llm_health,
         "environment": {
             "app_name": settings.APP_NAME,

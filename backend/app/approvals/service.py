@@ -1,18 +1,28 @@
-"""Human Approval Workflow Service with payload-hash, agent identity, policy-version, expiry, and revocation."""
+"""Enterprise Human Approval Workflow Service: manager routing, multi-level, delegation, escalation, and HMAC-verified execution."""
 
-from datetime import datetime, timezone
-from typing import Any, Dict
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
+from app.approvals.notifications import NotificationDispatcher
 from app.core.security import compute_payload_hash, redact_secrets
-from app.models import ApprovalDecision, ApprovalRequest, AuditLog, SecurityPolicy, ToolCall, User
+from app.models import (
+    ApprovalDecision,
+    ApprovalRequest,
+    AuditLog,
+    Department,
+    ExternalAgent,
+    SecurityPolicy,
+    ToolCall,
+    User,
+)
 from app.monitoring.event_bus import MonitoringService
 from app.tools.simulators import GatewayAuthorizationContext, ToolSimulatorRegistry
 
 
 class ApprovalError(ValueError):
-    """Raised when an approval action is invalid, expired, revoked, or tampered."""
+    """Raised when an approval action is invalid, unauthorized, expired, revoked, or tampered."""
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -22,10 +32,39 @@ def _ensure_utc(dt: datetime) -> datetime:
 
 
 class ApprovalService:
-    """Manages approval decisions, expiry, revocation, and post-approval execution."""
+    """Manages enterprise approvals: routing, self-approval denial, multi-level, delegation, escalation, and safe execution."""
 
     @staticmethod
+    def _can_act_as_approver(db: Session, *, req: ApprovalRequest, reviewer: User) -> bool:
+        """Verify reviewer has authority over the target organization/department/assignment."""
+        if not reviewer.is_active:
+            return False
+        if not reviewer.effective_permissions.get("can_approve_actions", False):
+            return False
+        if req.organization_id and reviewer.organization_id and req.organization_id != reviewer.organization_id:
+            return False
+
+        role_name = reviewer.role.name if reviewer.role else ""
+        if role_name in {"admin", "organization_owner", "company_administrator", "security_administrator"}:
+            return True
+        if req.delegated_to_user_id and reviewer.id == req.delegated_to_user_id:
+            return True
+        if req.assigned_approver_id and reviewer.id == req.assigned_approver_id:
+            return True
+        if req.escalation_approver_id and reviewer.id == req.escalation_approver_id:
+            return True
+        if req.department_id:
+            dept = db.query(Department).filter(Department.id == req.department_id).first()
+            if dept and dept.manager_user_id == reviewer.id:
+                return True
+        # Legacy analyst role or authorized_approver without narrower assignment
+        if req.assigned_approver_id is None and role_name in {"analyst", "authorized_approver", "department_manager"}:
+            return True
+        return False
+
+    @classmethod
     def approve(
+        cls,
         db: Session,
         *,
         approval_id: str,
@@ -38,28 +77,6 @@ class ApprovalService:
         if req.status != "PENDING":
             raise ApprovalError(f"Approval request is already '{req.status}'.")
 
-        if req.expires_at and datetime.now(timezone.utc) > _ensure_utc(req.expires_at):
-            req.status = "EXPIRED"
-            tool_call = db.query(ToolCall).filter(ToolCall.id == req.tool_call_id).first()
-            if tool_call:
-                tool_call.execution_status = "APPROVAL_EXPIRED"
-            db.add(
-                AuditLog(
-                    event_type="APPROVAL_EXPIRED",
-                    actor_user_id=reviewer.id,
-                    session_id=tool_call.session_id if tool_call else None,
-                    tool_call_id=req.tool_call_id,
-                    action_code=tool_call.action_code if tool_call else None,
-                    decision="BLOCK",
-                    risk_level="MEDIUM",
-                    origin_source=tool_call.origin_source_type if tool_call else "SYSTEM_POLICY",
-                    explanation="Approval request expired before human confirmation.",
-                    details={"approval_id": req.id},
-                )
-            )
-            db.commit()
-            raise ApprovalError("Approval request has expired; a new request is required.")
-
         tool_call = db.query(ToolCall).filter(ToolCall.id == req.tool_call_id).first()
         if not tool_call:
             raise ApprovalError("Associated ToolCall record not found.")
@@ -70,8 +87,119 @@ class ApprovalService:
             .order_by(SecurityPolicy.updated_at.desc())
             .first()
         )
-        current_policy_version = active_policy.version if active_policy else req.policy_version
+        role_name = reviewer.role.name if reviewer.role else ""
 
+        # 1. Self-approval protection
+        if reviewer.id == req.requested_by_user_id:
+            allow_self_policy = bool(getattr(active_policy, "allow_self_approval", False))
+            exec_self_allowed = (
+                reviewer.manager_id is None
+                and role_name in {"admin", "org_owner", "organization_owner"}
+                and float(req.amount_usd or 0.0)
+                < float(getattr(active_policy, "approval_amount_threshold_usd", 500.0) or 500.0)
+                and bool(reviewer.effective_permissions.get("can_manage_policies", False))
+            )
+            if not allow_self_policy and not exec_self_allowed:
+                db.add(
+                    AuditLog(
+                        organization_id=req.organization_id,
+                        event_type="SELF_APPROVAL_BLOCKED",
+                        actor_user_id=reviewer.id,
+                        session_id=tool_call.session_id,
+                        tool_call_id=tool_call.id,
+                        action_code=tool_call.action_code,
+                        tool_name=tool_call.tool_name,
+                        operation=tool_call.operation,
+                        decision="BLOCK",
+                        risk_level="HIGH",
+                        origin_source="SYSTEM_POLICY",
+                        explanation=f"Blocked self-approval attempt by requester '{reviewer.email}' on {tool_call.action_code}.",
+                        details={"approval_id": req.id, "role": role_name},
+                    )
+                )
+                db.commit()
+                raise ApprovalError("Self-approval is prohibited by enterprise policy; assign an authorized manager or approver.")
+
+        # 2. Approver permission & org/department authority verification
+        if not cls._can_act_as_approver(db, req=req, reviewer=reviewer):
+            db.add(
+                AuditLog(
+                    organization_id=req.organization_id,
+                    event_type="UNAUTHORIZED_APPROVAL_ATTEMPT",
+                    actor_user_id=reviewer.id,
+                    session_id=tool_call.session_id,
+                    tool_call_id=tool_call.id,
+                    action_code=tool_call.action_code,
+                    decision="BLOCK",
+                    risk_level="HIGH",
+                    origin_source="SYSTEM_POLICY",
+                    explanation=f"User '{reviewer.email}' lacks authority to approve {tool_call.action_code}.",
+                    details={"approval_id": req.id, "assigned_approver_id": req.assigned_approver_id},
+                )
+            )
+            db.commit()
+            raise ApprovalError("Unauthorized approver: you are not assigned to this department, escalation, or organization approval queue.")
+
+        # 3. Expiry enforcement
+        if req.expires_at and datetime.now(timezone.utc) > _ensure_utc(req.expires_at):
+            req.status = "EXPIRED"
+            tool_call.execution_status = "APPROVAL_EXPIRED"
+            db.add(
+                AuditLog(
+                    organization_id=req.organization_id,
+                    event_type="APPROVAL_EXPIRED",
+                    actor_user_id=reviewer.id,
+                    session_id=tool_call.session_id,
+                    tool_call_id=req.tool_call_id,
+                    action_code=tool_call.action_code,
+                    decision="BLOCK",
+                    risk_level="MEDIUM",
+                    origin_source=tool_call.origin_source_type,
+                    explanation="Approval request expired before human confirmation.",
+                    details={"approval_id": req.id},
+                )
+            )
+            db.commit()
+            raise ApprovalError("Approval request has expired; a new request is required.")
+
+        # 4. Prevent human approval from overriding absolute company prohibitions or revoked agent state
+        full_op = f"{tool_call.tool_name}.{tool_call.operation}"
+        abs_blocked = set(getattr(active_policy, "absolute_blocked_operations", None) or []) if active_policy else set()
+        blocked_dests = (getattr(active_policy, "blocked_destinations", None) or []) if active_policy else []
+        dest_str = str(req.destination or "").lower()
+        if full_op in abs_blocked or (dest_str and any(b.lower() in dest_str for b in blocked_dests)):
+            req.status = "INVALIDATED"
+            tool_call.execution_status = "BLOCKED_ABSOLUTE_POLICY"
+            db.add(
+                AuditLog(
+                    organization_id=req.organization_id,
+                    event_type="APPROVAL_ABSOLUTE_POLICY_DENIED",
+                    actor_user_id=reviewer.id,
+                    session_id=tool_call.session_id,
+                    tool_call_id=tool_call.id,
+                    action_code=tool_call.action_code,
+                    tool_name=tool_call.tool_name,
+                    operation=tool_call.operation,
+                    decision="BLOCK",
+                    risk_level="CRITICAL",
+                    origin_source="SYSTEM_POLICY",
+                    explanation=f"Human approval cannot override absolute company prohibition on '{full_op}'.",
+                    details={"approval_id": req.id},
+                )
+            )
+            db.commit()
+            raise ApprovalError(f"Operation '{full_op}' violates an absolute company-wide prohibition and cannot be approved.")
+
+        if req.external_agent_id:
+            agent = db.query(ExternalAgent).filter(ExternalAgent.id == req.external_agent_id).first()
+            if agent and (agent.status != "ACTIVE" or getattr(agent, "execution_state", "ACTIVE") in {"REVOKED", "SUSPENDED"}):
+                req.status = "INVALIDATED"
+                tool_call.execution_status = "BLOCKED_AGENT_STATE"
+                db.commit()
+                raise ApprovalError(f"Agent '{agent.name}' is currently '{agent.status}/{agent.execution_state}'; cannot execute approved action.")
+
+        # 5. Bind to exact payload, agent identity, and policy version
+        current_policy_version = active_policy.version if active_policy else req.policy_version
         recomputed_hash = compute_payload_hash(
             tool_call.tool_name,
             tool_call.operation,
@@ -84,6 +212,7 @@ class ApprovalService:
             tool_call.execution_status = "APPROVAL_INVALIDATED"
             db.add(
                 AuditLog(
+                    organization_id=req.organization_id,
                     event_type="APPROVAL_INVALIDATED",
                     actor_user_id=reviewer.id,
                     session_id=tool_call.session_id,
@@ -123,6 +252,93 @@ class ApprovalService:
                 "Payload, agent identity, or security policy changed since request creation; new approval required."
             )
 
+        # 6. Prevent concurrent duplicate approvals via atomic row check + single-use execution guard
+        if tool_call.executed:
+            raise ApprovalError("Action has already been executed.")
+
+        history = list(req.approval_history or [])
+        # Multi-level progression check
+        if int(req.current_level or 1) < int(req.required_levels or 1):
+            for prev in history:
+                if prev.get("event") == "LEVEL_APPROVED" and prev.get("reviewer_id") == reviewer.id:
+                    raise ApprovalError("Same reviewer cannot sign multiple levels of a multi-level approval.")
+            req.current_level = int(req.current_level or 1) + 1
+            req.approval_level = req.current_level
+            history.append(
+                {
+                    "event": "LEVEL_APPROVED",
+                    "level": req.current_level - 1,
+                    "reviewer_id": reviewer.id,
+                    "reviewer_email": reviewer.email,
+                    "comment": comment,
+                    "at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            req.approval_history = history
+            if req.escalation_approver_id:
+                req.assigned_approver_id = req.escalation_approver_id
+                esc_user = db.query(User).filter(User.id == req.escalation_approver_id).first()
+                requester = db.query(User).filter(User.id == req.requested_by_user_id).first()
+                NotificationDispatcher.dispatch_approval_request(
+                    db,
+                    req=req,
+                    approver=esc_user,
+                    requester=requester,
+                    action_code=tool_call.action_code,
+                    operation_label=full_op,
+                    event_kind=f"LEVEL_{req.current_level}_APPROVAL_REQUIRED",
+                )
+            db.add(
+                AuditLog(
+                    organization_id=req.organization_id,
+                    event_type="APPROVAL_LEVEL_ADVANCED",
+                    actor_user_id=reviewer.id,
+                    session_id=tool_call.session_id,
+                    tool_call_id=tool_call.id,
+                    action_code=tool_call.action_code,
+                    tool_name=tool_call.tool_name,
+                    operation=tool_call.operation,
+                    decision="REQUIRE_APPROVAL",
+                    risk_level=req.risk_level or "HIGH",
+                    origin_source=tool_call.origin_source_type,
+                    explanation=f"{reviewer.email} signed level {req.current_level - 1}/{req.required_levels}; awaiting next approver.",
+                    details={"approval_id": req.id, "current_level": req.current_level},
+                )
+            )
+            db.commit()
+            return {
+                "approval_id": req.id,
+                "status": req.status,
+                "current_level": req.current_level,
+                "required_levels": req.required_levels,
+                "action_code": tool_call.action_code,
+                "executed": False,
+                "execution_result": None,
+            }
+
+        # Final approval decision -> atomic transition before tool execution
+        updated_rows = (
+            db.query(ApprovalRequest)
+            .filter(ApprovalRequest.id == req.id, ApprovalRequest.status == "PENDING")
+            .update({"status": "APPROVED"}, synchronize_session=False)
+        )
+        if updated_rows != 1:
+            db.rollback()
+            raise ApprovalError("Concurrent approval detected; request was already resolved.")
+        db.refresh(req)
+
+        history.append(
+            {
+                "event": "APPROVED_FINAL",
+                "level": req.current_level,
+                "reviewer_id": reviewer.id,
+                "reviewer_email": reviewer.email,
+                "comment": comment,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        req.approval_history = history
+
         decision_row = ApprovalDecision(
             approval_request_id=req.id,
             decided_by_user_id=reviewer.id,
@@ -130,10 +346,10 @@ class ApprovalService:
             comment=comment,
             payload_hash_verified=recomputed_hash,
         )
-        req.status = "APPROVED"
         db.add(decision_row)
+        db.flush()
 
-        auth_ctx = GatewayAuthorizationContext(
+        auth_ctx = GatewayAuthorizationContext.mint(
             tool_call_id=tool_call.id,
             action_code=tool_call.action_code,
             decision="APPROVED",
@@ -150,8 +366,15 @@ class ApprovalService:
         tool_call.execution_status = "EXECUTED"
         tool_call.execution_result = exec_result
 
+        if req.external_agent_id:
+            agent = db.query(ExternalAgent).filter(ExternalAgent.id == req.external_agent_id).first()
+            if agent and agent.status == "ACTIVE":
+                agent.execution_state = "ACTIVE"
+                agent.spent_usd_today = float(agent.spent_usd_today or 0.0) + float(req.amount_usd or 0.0)
+
         db.add(
             AuditLog(
+                organization_id=req.organization_id,
                 event_type="APPROVAL_GRANTED_AND_EXECUTED",
                 actor_user_id=reviewer.id,
                 session_id=tool_call.session_id,
@@ -160,7 +383,7 @@ class ApprovalService:
                 tool_name=tool_call.tool_name,
                 operation=tool_call.operation,
                 decision="ALLOW",
-                risk_level="MEDIUM",
+                risk_level=req.risk_level or "MEDIUM",
                 origin_source=tool_call.origin_source_type,
                 explanation=redact_secrets(
                     f"Human reviewer {reviewer.email} approved {tool_call.action_code} "
@@ -194,8 +417,9 @@ class ApprovalService:
             "execution_result": exec_result,
         }
 
-    @staticmethod
+    @classmethod
     def reject(
+        cls,
         db: Session,
         *,
         approval_id: str,
@@ -207,6 +431,8 @@ class ApprovalService:
             raise ApprovalError("Approval request not found.")
         if req.status != "PENDING":
             raise ApprovalError(f"Approval request is already '{req.status}'.")
+        if not cls._can_act_as_approver(db, req=req, reviewer=reviewer):
+            raise ApprovalError("Unauthorized approver for this approval request.")
 
         tool_call = db.query(ToolCall).filter(ToolCall.id == req.tool_call_id).first()
         if not tool_call:
@@ -220,15 +446,31 @@ class ApprovalService:
             payload_hash_verified=req.payload_hash,
         )
         req.status = "REJECTED"
+        history = list(req.approval_history or [])
+        history.append(
+            {
+                "event": "REJECTED",
+                "reviewer_id": reviewer.id,
+                "reviewer_email": reviewer.email,
+                "comment": comment,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        req.approval_history = history
         tool_call.executed = False
         tool_call.execution_status = "REJECTED"
         tool_call.execution_result = {
             "rejected": True,
             "reason": comment or "Rejected by human reviewer.",
         }
+        if req.external_agent_id:
+            agent = db.query(ExternalAgent).filter(ExternalAgent.id == req.external_agent_id).first()
+            if agent and agent.status == "ACTIVE":
+                agent.execution_state = "ACTIVE"
         db.add(decision_row)
         db.add(
             AuditLog(
+                organization_id=req.organization_id,
                 event_type="APPROVAL_REJECTED",
                 actor_user_id=reviewer.id,
                 session_id=tool_call.session_id,
@@ -281,11 +523,22 @@ class ApprovalService:
 
         tool_call = db.query(ToolCall).filter(ToolCall.id == req.tool_call_id).first()
         req.status = "REVOKED"
+        history = list(req.approval_history or [])
+        history.append(
+            {
+                "event": "REVOKED",
+                "reviewer_email": reviewer.email,
+                "reason": reason,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        req.approval_history = history
         if tool_call and not tool_call.executed:
             tool_call.execution_status = "REVOKED"
 
         db.add(
             AuditLog(
+                organization_id=req.organization_id,
                 event_type="APPROVAL_REVOKED",
                 actor_user_id=reviewer.id,
                 session_id=tool_call.session_id if tool_call else None,
@@ -300,3 +553,213 @@ class ApprovalService:
         )
         db.commit()
         return {"approval_id": req.id, "status": "REVOKED"}
+
+    @staticmethod
+    def cancel(
+        db: Session,
+        *,
+        approval_id: str,
+        actor: User,
+        reason: str = "Cancelled by requester or manager.",
+    ) -> Dict[str, Any]:
+        req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
+        if not req:
+            raise ApprovalError("Approval request not found.")
+        if req.status != "PENDING":
+            raise ApprovalError(f"Cannot cancel approval in state '{req.status}'.")
+        if actor.id != req.requested_by_user_id and not actor.effective_permissions.get("can_approve_actions", False):
+            raise ApprovalError("Only the requester or an authorized approver can cancel a pending request.")
+
+        req.status = "CANCELLED"
+        req.cancelled_by_user_id = actor.id
+        tool_call = db.query(ToolCall).filter(ToolCall.id == req.tool_call_id).first()
+        if tool_call and not tool_call.executed:
+            tool_call.execution_status = "CANCELLED"
+        history = list(req.approval_history or [])
+        history.append(
+            {
+                "event": "CANCELLED",
+                "actor_email": actor.email,
+                "reason": reason,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        req.approval_history = history
+        db.add(
+            AuditLog(
+                organization_id=req.organization_id,
+                event_type="APPROVAL_CANCELLED",
+                actor_user_id=actor.id,
+                tool_call_id=req.tool_call_id,
+                action_code=tool_call.action_code if tool_call else None,
+                decision="BLOCK",
+                risk_level="LOW",
+                origin_source="USER_INPUT",
+                explanation=redact_secrets(f"Approval cancelled by {actor.email}: {reason}"),
+                details={"approval_id": req.id},
+            )
+        )
+        db.commit()
+        return {"approval_id": req.id, "status": "CANCELLED"}
+
+    @classmethod
+    def delegate(
+        cls,
+        db: Session,
+        *,
+        approval_id: str,
+        actor: User,
+        delegate_user_id: str,
+        comment: str = "",
+    ) -> Dict[str, Any]:
+        req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
+        if not req:
+            raise ApprovalError("Approval request not found.")
+        if req.status != "PENDING":
+            raise ApprovalError("Only PENDING approval requests can be delegated.")
+        if not cls._can_act_as_approver(db, req=req, reviewer=actor):
+            raise ApprovalError("Not authorized to delegate this approval.")
+
+        delegate = db.query(User).filter(User.id == delegate_user_id, User.is_active.is_(True)).first()
+        if not delegate:
+            raise ApprovalError("Target delegate user not found or inactive.")
+        if delegate.id == req.requested_by_user_id:
+            raise ApprovalError("Cannot delegate an approval back to the original requester.")
+        if not delegate.effective_permissions.get("can_approve_actions", False):
+            raise ApprovalError("Target delegate user lacks 'can_approve_actions' permission.")
+
+        req.delegated_to_user_id = delegate.id
+        req.assigned_approver_id = delegate.id
+        history = list(req.approval_history or [])
+        history.append(
+            {
+                "event": "DELEGATED",
+                "from_email": actor.email,
+                "to_email": delegate.email,
+                "comment": comment,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        req.approval_history = history
+        tool_call = db.query(ToolCall).filter(ToolCall.id == req.tool_call_id).first()
+        requester = db.query(User).filter(User.id == req.requested_by_user_id).first()
+        NotificationDispatcher.dispatch_approval_request(
+            db,
+            req=req,
+            approver=delegate,
+            requester=requester,
+            action_code=tool_call.action_code if tool_call else req.id[:8],
+            operation_label=f"{tool_call.tool_name}.{tool_call.operation}" if tool_call else "gateway_action",
+            event_kind="APPROVAL_DELEGATED",
+        )
+        db.add(
+            AuditLog(
+                organization_id=req.organization_id,
+                event_type="APPROVAL_DELEGATED",
+                actor_user_id=actor.id,
+                tool_call_id=req.tool_call_id,
+                action_code=tool_call.action_code if tool_call else None,
+                decision="REQUIRE_APPROVAL",
+                risk_level="LOW",
+                origin_source="SYSTEM_POLICY",
+                explanation=f"{actor.email} delegated approval {req.id} to {delegate.email}. {comment}".strip(),
+                details={"delegate_user_id": delegate.id},
+            )
+        )
+        db.commit()
+        return {"approval_id": req.id, "delegated_to": delegate.email, "status": req.status}
+
+    @staticmethod
+    def escalate(
+        db: Session,
+        *,
+        approval_id: str,
+        actor: User,
+        reason: str = "Escalated due to SLA / risk.",
+    ) -> Dict[str, Any]:
+        req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
+        if not req:
+            raise ApprovalError("Approval request not found.")
+        if req.status != "PENDING":
+            raise ApprovalError("Only PENDING requests can be escalated.")
+
+        target_id = req.escalation_approver_id
+        target_user: Optional[User] = (
+            db.query(User).filter(User.id == target_id, User.is_active.is_(True)).first()
+            if target_id
+            else None
+        )
+        if not target_user:
+            admins = db.query(User).filter(User.is_active.is_(True)).all()
+            for u in admins:
+                if (
+                    u.id != req.requested_by_user_id
+                    and u.id != req.assigned_approver_id
+                    and u.effective_permissions.get("can_manage_policies", False)
+                ):
+                    target_user = u
+                    break
+        if not target_user:
+            raise ApprovalError("No alternate escalation approver available in organization.")
+
+        req.assigned_approver_id = target_user.id
+        req.escalated_at = datetime.now(timezone.utc)
+        history = list(req.approval_history or [])
+        history.append(
+            {
+                "event": "ESCALATED",
+                "by_email": actor.email,
+                "to_email": target_user.email,
+                "reason": reason,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        req.approval_history = history
+        tool_call = db.query(ToolCall).filter(ToolCall.id == req.tool_call_id).first()
+        requester = db.query(User).filter(User.id == req.requested_by_user_id).first()
+        NotificationDispatcher.dispatch_approval_request(
+            db,
+            req=req,
+            approver=target_user,
+            requester=requester,
+            action_code=tool_call.action_code if tool_call else req.id[:8],
+            operation_label=f"{tool_call.tool_name}.{tool_call.operation}" if tool_call else "gateway_action",
+            event_kind="APPROVAL_ESCALATED",
+        )
+        db.commit()
+        return {"approval_id": req.id, "escalated_to": target_user.email, "status": req.status}
+
+    @staticmethod
+    def process_reminders(db: Session, *, actor: User, older_than_minutes: int = 0) -> Dict[str, Any]:
+        """Send reminder notifications for aging pending approvals (never sends secrets)."""
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(0, older_than_minutes))
+        pending = (
+            db.query(ApprovalRequest)
+            .filter(ApprovalRequest.status == "PENDING", ApprovalRequest.created_at <= cutoff)
+            .all()
+        )
+        reminded = []
+        for req in pending:
+            target = (
+                db.query(User).filter(User.id == req.assigned_approver_id).first()
+                if req.assigned_approver_id
+                else None
+            )
+            if not target:
+                continue
+            tool_call = db.query(ToolCall).filter(ToolCall.id == req.tool_call_id).first()
+            requester = db.query(User).filter(User.id == req.requested_by_user_id).first()
+            req.reminder_count = int(req.reminder_count or 0) + 1
+            req.last_reminder_at = datetime.now(timezone.utc)
+            NotificationDispatcher.dispatch_approval_request(
+                db,
+                req=req,
+                approver=target,
+                requester=requester,
+                action_code=tool_call.action_code if tool_call else req.id[:8],
+                operation_label=f"{tool_call.tool_name}.{tool_call.operation}" if tool_call else "gateway_action",
+                event_kind="APPROVAL_REMINDER",
+            )
+            reminded.append(req.id)
+        db.commit()
+        return {"reminded_count": len(reminded), "approval_ids": reminded, "triggered_by": actor.email}

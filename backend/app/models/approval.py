@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, TimestampMixin, generate_uuid
@@ -21,12 +21,42 @@ class ApprovalRequest(Base, TimestampMixin):
     requested_by_user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id"), nullable=False, index=True
     )
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    department_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("departments.id"), nullable=True, index=True
+    )
+    assigned_approver_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=True, index=True
+    )
+    escalation_approver_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=True
+    )
+    delegated_to_user_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=True
+    )
     external_agent_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("external_agents.id"), nullable=True, index=True
     )
     status: Mapped[str] = mapped_column(
         String(30), nullable=False, default="PENDING", index=True
-    )  # PENDING | APPROVED | REJECTED | INVALIDATED | EXPIRED | REVOKED
+    )  # PENDING | APPROVED | REJECTED | INVALIDATED | EXPIRED | REVOKED | CANCELLED
+    approval_category: Mapped[str] = mapped_column(
+        String(50), nullable=False, default="POLICY_REVIEW"
+    )
+    risk_level: Mapped[str] = mapped_column(String(20), nullable=False, default="MEDIUM")
+    amount_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    approval_level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    required_levels: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    current_level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    routing_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    reminder_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_reminder_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    escalated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_by_user_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=True
+    )
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     policy_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -34,6 +64,7 @@ class ApprovalRequest(Base, TimestampMixin):
     destination: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     sensitive_summary: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     provenance_summary: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    approval_history: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
 
     tool_call: Mapped["ToolCall"] = relationship("ToolCall", back_populates="approval_request")
     decision_record: Mapped[Optional["ApprovalDecision"]] = relationship(

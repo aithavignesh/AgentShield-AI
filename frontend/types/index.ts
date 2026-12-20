@@ -6,6 +6,11 @@ export interface User {
   full_name: string;
   role: string;
   department?: string | null;
+  organization_id?: string | null;
+  department_id?: string | null;
+  team_id?: string | null;
+  manager_id?: string | null;
+  job_title?: string | null;
   is_active: boolean;
   permissions: Record<string, boolean>;
 }
@@ -95,17 +100,24 @@ export interface SecurityPolicy {
   id: string;
   name: string;
   description: string;
+  organization_id?: string | null;
   version: number;
   is_active: boolean;
   allowed_tools: string[];
   restricted_tools: string[];
   allowed_destinations: string[];
+  blocked_destinations?: string[];
   blocked_operations: string[];
+  absolute_blocked_operations?: string[];
   approval_required_actions: string[];
   sensitive_classifications: string[];
   block_untrusted_external_transfer: boolean;
   block_prompt_injection: boolean;
   fail_closed: boolean;
+  dlp_redact_sensitive_args?: boolean;
+  allow_self_approval?: boolean;
+  approval_amount_threshold_usd?: number;
+  require_multi_level_above_usd?: number;
   updated_at?: string;
 }
 
@@ -120,13 +132,28 @@ export interface ApprovalItem {
   executed: boolean;
   execution_status: string;
   execution_result?: Record<string, unknown> | null;
-  status: "PENDING" | "APPROVED" | "REJECTED" | "INVALIDATED" | "EXPIRED" | "REVOKED";
+  status: "PENDING" | "APPROVED" | "REJECTED" | "INVALIDATED" | "EXPIRED" | "REVOKED" | "CANCELLED";
   payload_hash: string;
   policy_version: number;
   reason: string;
   destination?: string | null;
   sensitive_summary: Array<Record<string, unknown>>;
   provenance_summary: Array<Record<string, unknown>>;
+  assigned_approver_id?: string | null;
+  assigned_approver_email?: string | null;
+  escalation_approver_id?: string | null;
+  delegated_to_user_id?: string | null;
+  department_id?: string | null;
+  approval_category?: string;
+  risk_level?: string;
+  amount_usd?: number;
+  approval_level?: number;
+  required_levels?: number;
+  current_level?: number;
+  routing_reason?: string | null;
+  reminder_count?: number;
+  expires_at?: string | null;
+  approval_history?: Array<Record<string, unknown>>;
   created_at?: string;
   decision_record?: {
     decision: string;
@@ -213,6 +240,8 @@ export interface AuditLogItem {
   explanation: string;
   details: Record<string, unknown>;
   session_id?: string;
+  prev_record_hash?: string | null;
+  record_hash?: string | null;
   created_at?: string;
 }
 
@@ -222,12 +251,25 @@ export interface ExternalAgent {
   name: string;
   description: string;
   owner_email?: string | null;
+  organization_id?: string | null;
+  department_id?: string | null;
   registered_tools: string[];
   allowed_operations: string[];
   policy_config: Record<string, unknown>;
   api_key_prefix: string;
   api_key?: string;
   status: string;
+  execution_state?: string;
+  trust_tier?: string;
+  can_delegate?: boolean;
+  rate_limit_per_minute?: number;
+  daily_tool_call_budget?: number;
+  calls_today?: number;
+  max_spending_usd?: number;
+  spent_usd_today?: number;
+  consecutive_blocks?: number;
+  max_consecutive_blocks?: number;
+  suspended_reason?: string | null;
   last_activity_at?: string | null;
   created_at?: string | null;
 }

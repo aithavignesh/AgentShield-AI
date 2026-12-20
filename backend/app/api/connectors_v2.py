@@ -4,7 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.connectors.cloud_storage import CloudStorageConnector
 from app.connectors.custom_api import CustomAPIConnector
+from app.connectors.github import GitHubConnector
 from app.connectors.gmail import GmailConnector
 from app.connectors.google_drive import GoogleDriveConnector
 from app.connectors.google_oauth import (
@@ -12,6 +14,7 @@ from app.connectors.google_oauth import (
     GMAIL_READONLY_SCOPE,
     GoogleOAuthService,
 )
+from app.connectors.messaging import SlackConnector, TeamsConnector
 from app.connectors.web_content import SSRFBlockedError, WebContentConnector
 from app.database.session import get_db
 from app.models import AuditLog, IntegrationConnection, User
@@ -29,9 +32,13 @@ def connectors_status(
     drive = GoogleDriveConnector().get_status(db, current_user)
     web = WebContentConnector().get_status(db, current_user)
     custom = CustomAPIConnector().get_status(db, current_user)
+    github = GitHubConnector().get_status(db, current_user)
+    cloud = CloudStorageConnector().get_status(db, current_user)
+    slack = SlackConnector().get_status(db, current_user)
+    teams = TeamsConnector().get_status(db, current_user)
     db.commit()
     return {
-        "items": [gmail, drive, web, custom],
+        "items": [gmail, drive, web, custom, github, cloud, slack, teams],
         "oauth_configured": GoogleOAuthService.oauth_credentials_configured(),
     }
 
@@ -160,3 +167,21 @@ def fetch_web_content(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch external URL safely: {exc}",
         ) from exc
+
+
+@router.post("/github/ingest")
+def ingest_github(
+    owner: str = Query(..., min_length=1),
+    repo: str = Query(..., min_length=1),
+    issue_number: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        return GitHubConnector().ingest_and_monitor(
+            db, current_user, owner=owner, repo=repo, issue_number=issue_number
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"GitHub API error: {exc}") from exc

@@ -31,7 +31,18 @@ interface HealthInfo {
   database_status: string;
   database_backend: string;
   gateway_fail_closed: boolean;
+  ai_threat_detection_enabled?: boolean;
   sentence_transformers_enabled: boolean;
+  notifications_configured?: {
+    in_app: boolean;
+    smtp_email: boolean;
+    slack_webhook: boolean;
+    teams_webhook: boolean;
+  };
+  connectors_configured?: {
+    github_token: boolean;
+    google_oauth: boolean;
+  };
   llm_health: {
     provider: string;
     model: string;
@@ -322,6 +333,18 @@ export default function SettingsPage() {
                   <DecisionBadge
                     decision={healthQuery.data.gateway_fail_closed ? "ACTIVE" : "DISABLED"}
                   />
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-muted">AI Threat Detection Layer</span>
+                  <DecisionBadge
+                    decision={healthQuery.data.ai_threat_detection_enabled === false ? "DETERMINISTIC_ONLY" : "HYBRID_ACTIVE"}
+                  />
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-muted">Enterprise Integrations (SMTP / Slack / Teams / GitHub)</span>
+                  <span className="font-mono text-[11px] text-foreground">
+                    SMTP:{healthQuery.data.notifications_configured?.smtp_email ? "ON" : "OUTBOX"} · Slack:{healthQuery.data.notifications_configured?.slack_webhook ? "ON" : "OFF"} · GH:{healthQuery.data.connectors_configured?.github_token ? "ON" : "SIM"}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between py-2.5">
                   <span className="text-muted">Python Runtime</span>
