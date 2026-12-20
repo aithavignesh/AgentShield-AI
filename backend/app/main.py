@@ -34,13 +34,15 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Ensure schema exists and demo seed data is loaded on clean local startups
+    settings.validate_production_security()
+    # Ensure schema exists and demo seed data is loaded on non-production startups
     Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        seed_all(db)
-    finally:
-        db.close()
+    if settings.APP_ENV.lower() != "production" or settings.ALLOW_DEMO_SEED_IN_PRODUCTION:
+        db = SessionLocal()
+        try:
+            seed_all(db)
+        finally:
+            db.close()
     yield
 
 

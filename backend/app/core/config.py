@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "AgentShield AI"
     APP_ENV: str = "development"
     DEBUG: bool = False
+    ALLOW_DEMO_SEED_IN_PRODUCTION: bool = False
     SECRET_KEY: str = "dev-agentshield-secret-key-please-override-in-production-env"
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
@@ -106,6 +107,18 @@ class Settings(BaseSettings):
     @property
     def is_sqlite(self) -> bool:
         return self.normalized_database_url.startswith("sqlite")
+
+    def validate_production_security(self) -> None:
+        """Fail closed at startup if insecure development defaults remain enabled in production."""
+        if self.APP_ENV.lower() == "production":
+            if (
+                not self.SECRET_KEY
+                or "dev-agentshield" in self.SECRET_KEY
+                or len(self.SECRET_KEY) < 32
+            ):
+                raise RuntimeError(
+                    "Insecure SECRET_KEY configured for APP_ENV=production. Provide a >=32-char random secret."
+                )
 
 
 @lru_cache

@@ -35,6 +35,10 @@ services:
         value: https://agentshield-ai-staging-aithavignesh.vercel.app,https://agent-shield-ai.vercel.app,https://agentshield-ai.vercel.app
       - key: CORS_ORIGIN_REGEX
         value: ^https://([a-z0-9-]+-)?agent-?shield[a-z0-9-]*\.vercel\.app$
+      - key: FRONTEND_DASHBOARD_URL
+        value: https://agentshield-ai-staging-aithavignesh.vercel.app
+      - key: AI_THREAT_DETECTION_ENABLED
+        value: "true"
 
   - type: web
     name: agentshield-external-agent-staging

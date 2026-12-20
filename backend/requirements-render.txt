@@ -11,6 +11,7 @@ langchain-core>=0.3.20
 httpx>=0.28.0
 PyJWT>=2.10.0
 bcrypt>=4.2.0
+cryptography>=43.0.0
 python-multipart>=0.0.17
 email-validator>=2.2.0
 slowapi>=0.1.9

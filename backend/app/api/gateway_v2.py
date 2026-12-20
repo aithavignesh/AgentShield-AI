@@ -864,6 +864,7 @@ def reactivate_agent(
             detail="Revoked agent cannot be reactivated; rotate API key instead.",
         )
 
+    agent.status = "ACTIVE"
     agent.execution_state = "ACTIVE"
     agent.consecutive_blocks = 0
     agent.suspended_reason = None

@@ -62,7 +62,14 @@ class GatewayAuthorizationContext:
             expires_at_ts=exp,
         )
 
-    def verify(self, db: Session | None = None) -> None:
+    def verify(
+        self,
+        db: Session | None = None,
+        *,
+        tool_name: str | None = None,
+        operation: str | None = None,
+        arguments: Dict[str, Any] | None = None,
+    ) -> None:
         if self.authorized_by != "AgentShieldGateway" or self.decision not in {
             "ALLOW",
             "APPROVED",
@@ -94,6 +101,18 @@ class GatewayAuthorizationContext:
             if tc.payload_hash != self.payload_hash:
                 raise SecurityGatewayBypassError(
                     "Tool execution denied: execution payload_hash mismatch against ToolCall."
+                )
+            if tool_name is not None and tc.tool_name != tool_name:
+                raise SecurityGatewayBypassError(
+                    f"Tool execution denied: token bound to tool '{tc.tool_name}', not '{tool_name}'."
+                )
+            if operation is not None and tc.operation != operation:
+                raise SecurityGatewayBypassError(
+                    f"Tool execution denied: token bound to operation '{tc.operation}', not '{operation}'."
+                )
+            if arguments is not None and (tc.arguments or {}) != (arguments or {}):
+                raise SecurityGatewayBypassError(
+                    "Tool execution denied: execution arguments do not match gateway-authorized payload."
                 )
             if self.decision == "APPROVED":
                 req = (
@@ -167,7 +186,12 @@ class ToolSimulatorRegistry:
             raise SecurityGatewayBypassError(
                 "Direct tool execution blocked: GatewayAuthorizationContext is required."
             )
-        auth_ctx.verify(db=db)
+        auth_ctx.verify(
+            db=db,
+            tool_name=tool_name,
+            operation=operation,
+            arguments=arguments,
+        )
 
         dispatch = {
             ("email", "list_emails"): cls._email_list,

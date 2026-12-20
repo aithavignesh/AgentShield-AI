@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_permission
-from app.core.security import hash_api_key
+from app.core.security import create_access_token, hash_api_key, hash_password
 from app.database.session import get_db
 from app.models import (
     AuditLog,
@@ -65,6 +65,11 @@ class EmployeeUpdateRequest(BaseModel):
     job_title: Optional[str] = None
     is_active: Optional[bool] = None
     user_permissions: Optional[Dict[str, bool]] = None
+
+
+class AcceptInvitationRequest(BaseModel):
+    invite_token: str = Field(min_length=8, max_length=256)
+    password: str = Field(min_length=8, max_length=128)
 
 
 def _get_or_create_default_org(db: Session) -> Organization:
@@ -364,8 +369,81 @@ def invite_employee(
         "email": inv.email,
         "role_name": role_obj.name,
         "status": inv.status,
+        "invite_token": token,
         "invite_token_prefix": token[:10] + "...",
         "expires_at": inv.expires_at.isoformat(),
+    }
+
+
+@router.post("/invitations/accept", status_code=status.HTTP_201_CREATED)
+def accept_employee_invitation(
+    payload: AcceptInvitationRequest,
+    db: Session = Depends(get_db),
+):
+    token_hash = hash_api_key(payload.invite_token.strip())
+    inv = (
+        db.query(EmployeeInvitation)
+        .filter(EmployeeInvitation.invite_token_hash == token_hash)
+        .first()
+    )
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid invitation token.")
+    if inv.status != "PENDING":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invitation is already '{inv.status}'.",
+        )
+    exp = inv.expires_at if inv.expires_at.tzinfo else inv.expires_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) > exp:
+        inv.status = "EXPIRED"
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invitation has expired.")
+    if db.query(User).filter(User.email == inv.email).first():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User already exists.")
+
+    dept = db.query(Department).filter(Department.id == inv.department_id).first() if inv.department_id else None
+    role_obj = db.query(Role).filter(Role.id == inv.role_id).first()
+    user = User(
+        email=inv.email,
+        full_name=inv.full_name,
+        hashed_password=hash_password(payload.password),
+        role_id=inv.role_id,
+        organization_id=inv.organization_id,
+        department_id=inv.department_id,
+        team_id=inv.team_id,
+        department=dept.name if dept else None,
+        manager_id=inv.manager_user_id,
+        job_title=inv.job_title,
+        is_active=True,
+    )
+    inv.status = "ACCEPTED"
+    db.add(user)
+    db.flush()
+    db.add(
+        AuditLog(
+            event_type="INVITATION_ACCEPTED",
+            actor_user_id=user.id,
+            organization_id=inv.organization_id,
+            decision="ALLOW",
+            risk_level="LOW",
+            origin_source="USER_INPUT",
+            explanation=f"Employee {user.email} accepted invitation.",
+            details={"invitation_id": inv.id},
+        )
+    )
+    db.commit()
+    db.refresh(user)
+    access_token = create_access_token(user.id, role_obj.name if role_obj else "employee")
+    return {
+        "access_token": access_token,
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "role": role_obj.name if role_obj else "employee",
+            "department_id": user.department_id,
+            "manager_id": user.manager_id,
+        },
     }
 
 
@@ -379,11 +457,23 @@ def update_employee(
     emp = db.query(User).filter(User.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Employee not found.")
-    if payload.manager_id and payload.manager_id == emp.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="An employee cannot be assigned as their own manager.",
-        )
+    if payload.manager_id:
+        if payload.manager_id == emp.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="An employee cannot be assigned as their own manager.",
+            )
+        cursor_id = payload.manager_id
+        seen = {emp.id}
+        while cursor_id:
+            if cursor_id in seen:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Circular reporting hierarchy is not permitted.",
+                )
+            seen.add(cursor_id)
+            parent = db.query(User).filter(User.id == cursor_id).first()
+            cursor_id = parent.manager_id if parent else None
 
     updates = payload.model_dump(exclude_unset=True)
     if "department_id" in updates and updates["department_id"]:

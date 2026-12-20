@@ -221,6 +221,7 @@ class AgentShieldClient:
                     "agent_id": self.agent_id,
                 },
                 sort_keys=True,
+                separators=(",", ":"),
                 default=str,
             )
             req_hash = hashlib.sha256(canon.encode("utf-8")).hexdigest()

@@ -52,27 +52,11 @@ export interface GatewayDecisionResult {
 export interface ClientOptions {
   baseUrl: string;
   apiKey: string;
+  agentId?: string;
   timeoutMs?: number;
   raiseOnBlock?: boolean;
   signRequests?: boolean;
   fetchImpl?: typeof fetch;
-}
-
-function canonicalPayloadHash(
-  toolName: string,
-  operation: string,
-  args: Record<string, unknown>,
-  policyVersion = 1,
-  agentId = ""
-): string {
-  const canonical = JSON.stringify({
-    agent_id: agentId,
-    arguments: sortKeysDeep(args),
-    operation,
-    policy_version: policyVersion,
-    tool_name: toolName,
-  });
-  return createHmac("sha256", "").update("").digest("hex"); // unused placeholder replaced below
 }
 
 function sortKeysDeep(value: unknown): unknown {
@@ -105,6 +89,7 @@ export class AgentShieldClient {
     }
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.apiKey = options.apiKey.trim();
+    this.cachedAgentId = options.agentId ?? "";
     this.timeoutMs = options.timeoutMs ?? 15000;
     this.raiseOnBlock = Boolean(options.raiseOnBlock);
     this.signRequests = Boolean(options.signRequests);
@@ -265,13 +250,15 @@ export class AgentShieldClient {
     let reqHash: string | undefined;
     if (this.signRequests && this.cachedAgentId) {
       const { createHash } = await import("node:crypto");
-      const raw = JSON.stringify({
-        tool_name: params.toolName.trim(),
-        operation: params.operation ?? params.toolName.trim(),
-        arguments: sortKeysDeep(args),
-        policy_version: 1,
-        agent_id: this.cachedAgentId,
-      });
+      const raw = JSON.stringify(
+        sortKeysDeep({
+          tool_name: params.toolName.trim(),
+          operation: params.operation ?? params.toolName.trim(),
+          arguments: args,
+          policy_version: 1,
+          agent_id: this.cachedAgentId,
+        })
+      );
       reqHash = createHash("sha256").update(raw).digest("hex");
     }
 

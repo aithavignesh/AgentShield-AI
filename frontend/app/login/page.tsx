@@ -16,14 +16,15 @@ import { useToast } from "@/components/ui/ToastProvider";
 import { AuthResponse } from "@/types";
 
 function LoginForm() {
+  const showDemoDefaults = process.env.NEXT_PUBLIC_APP_ENV !== "production";
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast } = useToast();
   const [mode, setMode] = useState<"login" | "register">(
     searchParams.get("mode") === "register" ? "register" : "login"
   );
-  const [email, setEmail] = useState("admin@agentshield.local");
-  const [password, setPassword] = useState("AdminShield123!");
+  const [email, setEmail] = useState(showDemoDefaults ? "admin@agentshield.local" : "");
+  const [password, setPassword] = useState(showDemoDefaults ? "AdminShield123!" : "");
   const [fullName, setFullName] = useState("");
   const [department, setDepartment] = useState("AI Security Engineering");
   const [error, setError] = useState<string | null>(null);
@@ -249,37 +250,39 @@ function LoginForm() {
             </Button>
           </form>
 
-          <div className="mt-6 border-t border-border pt-4">
-            <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-subtle">
-              Demo Credentials
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  fillDemoAccount("admin@agentshield.local", "AdminShield123!")
-                }
-                className="rounded-lg border border-border bg-surface-subtle p-2.5 text-left text-[11px] transition-colors hover:border-[#C62828]/50"
-              >
-                <span className="block font-semibold text-foreground">
-                  SecOps Admin
-                </span>
-                <span className="text-muted">Full policy &amp; gateway</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  fillDemoAccount("analyst@agentshield.local", "AnalystShield123!")
-                }
-                className="rounded-lg border border-border bg-surface-subtle p-2.5 text-left text-[11px] transition-colors hover:border-[#C62828]/50"
-              >
-                <span className="block font-semibold text-foreground">
-                  SOC Analyst
-                </span>
-                <span className="text-muted">Monitoring &amp; approvals</span>
-              </button>
+          {showDemoDefaults && (
+            <div className="mt-6 border-t border-border pt-4">
+              <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-subtle">
+                Demo Credentials
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    fillDemoAccount("admin@agentshield.local", "AdminShield123!")
+                  }
+                  className="rounded-lg border border-border bg-surface-subtle p-2.5 text-left text-[11px] transition-colors hover:border-[#C62828]/50"
+                >
+                  <span className="block font-semibold text-foreground">
+                    SecOps Admin
+                  </span>
+                  <span className="text-muted">Full policy &amp; gateway</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    fillDemoAccount("analyst@agentshield.local", "AnalystShield123!")
+                  }
+                  className="rounded-lg border border-border bg-surface-subtle p-2.5 text-left text-[11px] transition-colors hover:border-[#C62828]/50"
+                >
+                  <span className="block font-semibold text-foreground">
+                    SOC Analyst
+                  </span>
+                  <span className="text-muted">Monitoring &amp; approvals</span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </Card>
       </div>
     </div>
