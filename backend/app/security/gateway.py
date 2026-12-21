@@ -161,6 +161,21 @@ class SecurityGateway:
             "routing_reason": routing_reason,
         }
 
+    @staticmethod
+    def reset_daily_budget_if_needed(
+        external_agent: Optional[ExternalAgent], today_utc: Optional[str] = None
+    ) -> bool:
+        """Reset daily call count and spend accumulator when UTC calendar day rolls over."""
+        if external_agent is None:
+            return False
+        today = today_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if getattr(external_agent, "budget_reset_date", None) != today:
+            external_agent.calls_today = 0
+            external_agent.spent_usd_today = 0.0
+            external_agent.budget_reset_date = today
+            return True
+        return False
+
     @classmethod
     def intercept_and_evaluate(
         cls,
@@ -251,6 +266,7 @@ class SecurityGateway:
             # 0. External Agent Registration, Execution Control, Budgets/Rate Limits & Schema
             agent_check_block_reason: Optional[str] = None
             if external_agent is not None:
+                cls.reset_daily_budget_if_needed(external_agent)
                 exec_state = getattr(external_agent, "execution_state", "ACTIVE")
                 if external_agent.status != "ACTIVE" or exec_state in {"REVOKED", "SUSPENDED"}:
                     agent_check_block_reason = (

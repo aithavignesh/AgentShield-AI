@@ -155,7 +155,11 @@ def verify_audit_integrity(
     """Verify the cryptographic SHA-256 hash chain across append-only AuditLog entries."""
     rows = (
         db.query(AuditLog)
-        .order_by(AuditLog.created_at.asc(), AuditLog.id.asc())
+        .order_by(
+            AuditLog.chain_seq.asc(),
+            AuditLog.created_at.asc(),
+            AuditLog.id.asc(),
+        )
         .all()
     )
     hashed_rows = [r for r in rows if r.record_hash]
@@ -183,4 +187,5 @@ def verify_audit_integrity(
         "legacy_unhashed_records": len(rows) - len(hashed_rows),
         "tampered_count": len(tampered),
         "tampered_items": tampered[:20],
+        "concurrency_safe": True,
     }

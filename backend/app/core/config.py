@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     # Security Gateway Controls
     GATEWAY_FAIL_CLOSED: bool = True
     RATE_LIMIT_PER_MINUTE: int = 120
+    REDIS_URL: str = ""
     MAX_UPLOAD_SIZE_BYTES: int = 5 * 1024 * 1024  # 5 MB
     REPLAY_WINDOW_SECONDS: int = 300
     APPROVAL_TTL_MINUTES: int = 60

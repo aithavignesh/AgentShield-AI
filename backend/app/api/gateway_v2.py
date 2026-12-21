@@ -118,6 +118,7 @@ def _serialize_agent(a: ExternalAgent, owner_email: Optional[str] = None) -> dic
         "calls_today": a.calls_today,
         "max_spending_usd": a.max_spending_usd,
         "spent_usd_today": a.spent_usd_today,
+        "budget_reset_date": getattr(a, "budget_reset_date", None),
         "consecutive_blocks": a.consecutive_blocks,
         "max_consecutive_blocks": a.max_consecutive_blocks,
         "suspended_reason": a.suspended_reason,
@@ -802,6 +803,7 @@ def gateway_health(db: Session = Depends(get_db)):
         "active_policy_version": policy.version if policy else None,
         "active_external_agents": active_agents,
         "replay_protection": True,
+        "rate_limiter_backend": "redis" if settings.REDIS_URL.strip() else "memory",
     }
 
 
@@ -900,6 +902,37 @@ def update_agent_limits(
     updates = payload.model_dump(exclude_unset=True)
     for k, v in updates.items():
         setattr(agent, k, v)
+    db.commit()
+    return _serialize_agent(agent, current_user.email)
+
+
+@router.post("/agent/{agent_id}/reset-daily-budget")
+def reset_agent_daily_budget(
+    agent_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
+    if agent.owner_user_id != current_user.id and not _can_manage_all_agents(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+
+    agent.calls_today = 0
+    agent.spent_usd_today = 0.0
+    agent.budget_reset_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    db.add(
+        AuditLog(
+            event_type="AGENT_DAILY_BUDGET_RESET",
+            actor_user_id=current_user.id,
+            organization_id=agent.organization_id,
+            decision="ALLOW",
+            risk_level="LOW",
+            origin_source="SYSTEM_POLICY",
+            explanation=f"Reset daily call budget and spend counter for agent {agent.name} ({agent.agent_code}).",
+            details={"agent_id": agent.id, "budget_reset_date": agent.budget_reset_date},
+        )
+    )
     db.commit()
     return _serialize_agent(agent, current_user.email)
 

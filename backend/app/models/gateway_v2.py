@@ -50,6 +50,7 @@ class ExternalAgent(Base, TimestampMixin):
     calls_today: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_spending_usd: Mapped[float] = mapped_column(Float, nullable=False, default=100.0)
     spent_usd_today: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    budget_reset_date: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     consecutive_blocks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_consecutive_blocks: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     suspended_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

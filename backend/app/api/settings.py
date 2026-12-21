@@ -112,6 +112,7 @@ def system_health(
         "database_backend": "SQLite" if settings.is_sqlite else "PostgreSQL",
         "gateway_fail_closed": settings.GATEWAY_FAIL_CLOSED,
         "ai_threat_detection_enabled": settings.AI_THREAT_DETECTION_ENABLED,
+        "rate_limiter_backend": "redis" if settings.REDIS_URL.strip() else "memory",
         "sentence_transformers_enabled": settings.ENABLE_SENTENCE_TRANSFORMERS,
         "notifications_configured": {
             "in_app": True,

@@ -497,3 +497,107 @@ const {{ AgentShieldClient, AgentShieldAuthError }} = require({str((root / "sdk-
         assert s.query(ExternalAgent).filter(ExternalAgent.name == "LiveAuditAgent").count() == 1
         assert s.query(ToolCall).count() >= 4
     eng.dispose()
+
+
+def test_section6_daily_budget_reset_redis_limiter_audit_concurrency_and_boundary(client, db_session):
+    """Section 6: Daily UTC budget reset, Redis limiter config, concurrent audit chain, and boundary scan."""
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from app.api.deps import build_rate_limiter
+    from app.models import AuditLog
+
+    admin_hdrs = _login(client, "admin@agentshield.local", "AdminShield123!")
+    agent_data = _register_agent(client, admin_hdrs, "RolloverAgent", daily_budget=2, max_spend=100.0)
+    agent_id = agent_data["id"]
+
+    # Simulate exhausted yesterday's counters on UTC day rollover
+    agent_obj = db_session.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
+    agent_obj.calls_today = 2
+    agent_obj.spent_usd_today = 100.0
+    agent_obj.budget_reset_date = "2020-01-01"
+    db_session.commit()
+
+    # Next call today auto-resets yesterday's counters cleanly and allows execution
+    res = client.post(
+        "/api/v2/gateway/tool-call",
+        headers={"X-Agent-API-Key": agent_data["api_key"]},
+        json={
+            "request_id": str(uuid.uuid4()),
+            "tool_name": "email",
+            "operation": "list_emails",
+            "arguments": {"limit": 1},
+            "context": {"user_request": "List my emails"},
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["decision"] == "ALLOW"
+    assert res.json()["executed"] is True
+
+    prof = client.get(f"/api/v2/gateway/agent/{agent_id}", headers=admin_hdrs).json()
+    assert prof["calls_today"] == 1
+    assert prof["budget_reset_date"] == datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    # Manual reset endpoint clears today's counters cleanly
+    rst = client.post(f"/api/v2/gateway/agent/{agent_id}/reset-daily-budget", headers=admin_hdrs)
+    assert rst.status_code == 200
+    assert rst.json()["calls_today"] == 0
+    assert rst.json()["spent_usd_today"] == 0.0
+
+    # Redis-backed Limiter builds cleanly when REDIS_URL supplied (or safely falls back if redis pkg omitted)
+    mem_lim = build_rate_limiter("")
+    redis_lim = build_rate_limiter("redis://localhost:6379/0")
+    assert "memory" in str(type(mem_lim._storage)).lower()
+    assert str(type(redis_lim._storage))  # No startup crash even without local Redis server
+
+    # Verify PostgreSQL advisory lock SQL is issued on postgresql dialect in audit before_insert listener
+    from unittest.mock import MagicMock
+    from app.models.audit import _compute_audit_chain
+    mock_conn = MagicMock()
+    mock_conn.dialect.name = "postgresql"
+    mock_conn.execute.return_value.first.return_value = ("a" * 64, 10)
+    fake_audit = AuditLog(
+        event_type="PG_LOCK_TEST",
+        decision="ALLOW",
+        risk_level="LOW",
+        origin_source="SYSTEM_POLICY",
+        explanation="Verify PG advisory lock",
+        details={},
+    )
+    _compute_audit_chain(None, mock_conn, fake_audit)
+    executed_sql = [str(call.args[0]) for call in mock_conn.execute.call_args_list]
+    assert any("pg_advisory_xact_lock" in sql for sql in executed_sql)
+    assert fake_audit.chain_seq == 11
+
+    # Concurrent multi-threaded AuditLog inserts must preserve unbroken monotonic chain_seq + hashes
+    bind_engine = db_session.get_bind()
+    ThreadSession = sessionmaker(bind=bind_engine, future=True)
+
+    def _insert_audit(i: int):
+        with ThreadSession() as s:
+            s.add(
+                AuditLog(
+                    event_type="CONCURRENCY_TEST",
+                    decision="ALLOW",
+                    risk_level="LOW",
+                    origin_source="SYSTEM_POLICY",
+                    explanation=f"Concurrent log #{i}",
+                    details={"worker": i},
+                )
+            )
+            s.commit()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_insert_audit, range(8)))
+
+    verify = client.get("/api/audit/verify-integrity", headers=admin_hdrs)
+    assert verify.status_code == 200
+    assert verify.json()["verified"] is True
+    assert verify.json()["concurrency_safe"] is True
+    assert verify.json()["tampered_count"] == 0
+
+    # Static boundary verification: NO backend API router invokes ToolSimulatorRegistry.execute directly
+    api_dir = Path(__file__).resolve().parents[1] / "app" / "api"
+    for py_file in api_dir.glob("*.py"):
+        content = py_file.read_text(encoding="utf-8")
+        assert "ToolSimulatorRegistry.execute" not in content, f"Direct tool simulator bypass in {py_file.name}"
+

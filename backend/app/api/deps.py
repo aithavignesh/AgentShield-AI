@@ -7,12 +7,29 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.security import decode_access_token
 from app.database.session import get_db
 from app.models import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
-limiter = Limiter(key_func=get_remote_address)
+
+
+def build_rate_limiter(redis_url: str | None = None) -> Limiter:
+    """Create SlowAPI Limiter using Redis in multi-instance deployments or memory:// in single-node dev."""
+    url = (redis_url if redis_url is not None else get_settings().REDIS_URL).strip()
+    storage_uri = url if url else "memory://"
+    try:
+        return Limiter(
+            key_func=get_remote_address,
+            storage_uri=storage_uri,
+            in_memory_fallback_enabled=True,
+        )
+    except Exception:
+        return Limiter(key_func=get_remote_address, storage_uri="memory://")
+
+
+limiter = build_rate_limiter()
 
 
 def get_current_user(
