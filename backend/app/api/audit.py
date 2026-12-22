@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_tenant_id
 from app.core.security import compute_audit_record_hash
 from app.database.session import get_db
 from app.models import AuditLog, User
@@ -62,9 +62,17 @@ def list_audit_logs(
     limit: int = Query(default=30, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    query = _apply_filters(db.query(AuditLog), q, decision, tool_name, date_from, date_to)
+    tenant_id = require_tenant_id(current_user)
+    query = _apply_filters(
+        db.query(AuditLog).filter(AuditLog.organization_id == tenant_id),
+        q,
+        decision,
+        tool_name,
+        date_from,
+        date_to,
+    )
     total = query.count()
     items = (
         query.order_by(AuditLog.created_at.desc())
@@ -104,9 +112,17 @@ def export_audit_csv(
     date_from: Optional[str] = Query(default=None),
     date_to: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    query = _apply_filters(db.query(AuditLog), q, decision, tool_name, date_from, date_to)
+    tenant_id = require_tenant_id(current_user)
+    query = _apply_filters(
+        db.query(AuditLog).filter(AuditLog.organization_id == tenant_id),
+        q,
+        decision,
+        tool_name,
+        date_from,
+        date_to,
+    )
     rows = query.order_by(AuditLog.created_at.desc()).limit(2000).all()
 
     buf = io.StringIO()
@@ -150,11 +166,13 @@ def export_audit_csv(
 @router.get("/verify-integrity")
 def verify_audit_integrity(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    """Verify the cryptographic SHA-256 hash chain across append-only AuditLog entries."""
+    """Verify the cryptographic SHA-256 hash chain across append-only AuditLog entries for the active tenant."""
+    tenant_id = require_tenant_id(current_user)
     rows = (
         db.query(AuditLog)
+        .filter(AuditLog.organization_id == tenant_id)
         .order_by(
             AuditLog.chain_seq.asc(),
             AuditLog.created_at.asc(),

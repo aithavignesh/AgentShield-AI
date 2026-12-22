@@ -3,9 +3,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import assert_same_tenant, get_current_user, require_tenant_id
 from app.database.session import get_db
-from app.models import SecurityAssessment, ToolCall, User
+from app.models import AgentSession, SecurityAssessment, ToolCall, User
 from app.provenance.tracker import ProvenanceTracker
 
 router = APIRouter(prefix="/api/provenance", tags=["Provenance"])
@@ -15,8 +15,16 @@ router = APIRouter(prefix="/api/provenance", tags=["Provenance"])
 def get_provenance_graph(
     session_id: str,
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
+    session = db.query(AgentSession).filter(AgentSession.id == session_id).first()
+    if not session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found.",
+        )
+    assert_same_tenant(session.organization_id, tenant_id, "Cross-tenant provenance graph access denied.")
     return ProvenanceTracker.build_session_graph(db, session_id)
 
 
@@ -24,8 +32,9 @@ def get_provenance_graph(
 def get_action_provenance(
     action_id: str,
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     tool_call = (
         db.query(ToolCall)
         .filter((ToolCall.id == action_id) | (ToolCall.action_code == action_id))
@@ -36,6 +45,7 @@ def get_action_provenance(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Action / ToolCall not found.",
         )
+    assert_same_tenant(tool_call.organization_id, tenant_id, "Cross-tenant provenance access denied.")
 
     assessment = (
         db.query(SecurityAssessment)

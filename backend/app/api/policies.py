@@ -3,7 +3,12 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_permission
+from app.api.deps import (
+    assert_same_tenant,
+    get_current_user,
+    require_permission,
+    require_tenant_id,
+)
 from app.database.session import get_db
 from app.models import AuditLog, SecurityPolicy, User
 from app.schemas.all import PolicyCreateRequest, PolicyUpdateRequest
@@ -44,9 +49,15 @@ def _serialize_policy(p: SecurityPolicy) -> dict:
 @router.get("")
 def list_policies(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    policies = db.query(SecurityPolicy).order_by(SecurityPolicy.updated_at.desc()).all()
+    tenant_id = require_tenant_id(current_user)
+    policies = (
+        db.query(SecurityPolicy)
+        .filter(SecurityPolicy.organization_id == tenant_id)
+        .order_by(SecurityPolicy.updated_at.desc())
+        .all()
+    )
     return {"items": [_serialize_policy(p) for p in policies]}
 
 
@@ -56,28 +67,44 @@ def create_policy(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("can_manage_policies")),
 ):
-    existing = db.query(SecurityPolicy).filter(SecurityPolicy.name == payload.name).first()
+    tenant_id = require_tenant_id(current_user)
+    if payload.organization_id and payload.organization_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant policy creation denied.",
+        )
+
+    existing = (
+        db.query(SecurityPolicy)
+        .filter(SecurityPolicy.organization_id == tenant_id, SecurityPolicy.name == payload.name)
+        .first()
+    )
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A policy with this name already exists.",
+            detail="A policy with this name already exists in your organization.",
         )
 
     if payload.is_active:
-        db.query(SecurityPolicy).update({"is_active": False})
+        db.query(SecurityPolicy).filter(SecurityPolicy.organization_id == tenant_id).update(
+            {"is_active": False}
+        )
 
-    policy = SecurityPolicy(**payload.model_dump(), version=1)
+    data = payload.model_dump()
+    data["organization_id"] = tenant_id
+    policy = SecurityPolicy(**data, version=1)
     db.add(policy)
     db.flush()
     db.add(
         AuditLog(
             event_type="POLICY_CREATED",
             actor_user_id=current_user.id,
+            organization_id=tenant_id,
             decision="ALLOW",
             risk_level="MEDIUM",
             origin_source="SYSTEM_POLICY",
             explanation=f"Admin {current_user.email} created policy '{policy.name}'.",
-            details={"policy_id": policy.id, "version": policy.version},
+            details={"policy_id": policy.id, "version": policy.version, "organization_id": tenant_id},
         )
     )
     db.commit()
@@ -92,15 +119,25 @@ def update_policy(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("can_manage_policies")),
 ):
+    tenant_id = require_tenant_id(current_user)
     policy = db.query(SecurityPolicy).filter(SecurityPolicy.id == policy_id).first()
     if not policy:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Policy not found.")
+    assert_same_tenant(policy.organization_id, tenant_id, "Cross-tenant policy modification denied.")
 
     update_data = payload.model_dump(exclude_unset=True)
-    if update_data.get("is_active") is True:
-        db.query(SecurityPolicy).filter(SecurityPolicy.id != policy_id).update(
-            {"is_active": False}
+    if update_data.get("organization_id") and update_data["organization_id"] != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot reassign a security policy to another organization.",
         )
+    update_data.pop("organization_id", None)
+
+    if update_data.get("is_active") is True:
+        db.query(SecurityPolicy).filter(
+            SecurityPolicy.organization_id == tenant_id,
+            SecurityPolicy.id != policy_id,
+        ).update({"is_active": False})
 
     for key, value in update_data.items():
         setattr(policy, key, value)
@@ -110,6 +147,7 @@ def update_policy(
         AuditLog(
             event_type="POLICY_UPDATED",
             actor_user_id=current_user.id,
+            organization_id=tenant_id,
             decision="ALLOW",
             risk_level="MEDIUM",
             origin_source="SYSTEM_POLICY",

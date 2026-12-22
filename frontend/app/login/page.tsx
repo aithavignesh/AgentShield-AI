@@ -27,6 +27,7 @@ function LoginForm() {
   const [password, setPassword] = useState(showDemoDefaults ? "AdminShield123!" : "");
   const [fullName, setFullName] = useState("");
   const [department, setDepartment] = useState("AI Security Engineering");
+  const [organizationName, setOrganizationName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [dark, setDark] = useState(false);
@@ -66,7 +67,13 @@ function LoginForm() {
       const body =
         mode === "login"
           ? { email, password }
-          : { email, password, full_name: fullName, department };
+          : {
+              email,
+              password,
+              full_name: fullName,
+              department,
+              ...(organizationName.trim() ? { organization_name: organizationName.trim() } : {}),
+            };
       const res = await apiFetch<AuthResponse>(endpoint, {
         method: "POST",
         body: JSON.stringify(body),
@@ -199,6 +206,18 @@ function LoginForm() {
                     type="text"
                     value={department}
                     onChange={(e) => setDepartment(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-foreground">
+                    Organization Name <span className="font-normal text-muted">(optional — isolated tenant)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={organizationName}
+                    onChange={(e) => setOrganizationName(e.target.value)}
+                    placeholder="Leave blank for default workspace, or enter company name"
                     className="h-9 w-full rounded-lg border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
                   />
                 </div>

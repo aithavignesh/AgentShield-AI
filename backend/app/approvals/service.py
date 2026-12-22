@@ -13,6 +13,7 @@ from app.models import (
     AuditLog,
     Department,
     ExternalAgent,
+    OrganizationMembership,
     SecurityPolicy,
     ToolCall,
     User,
@@ -25,6 +26,10 @@ class ApprovalError(ValueError):
     """Raised when an approval action is invalid, unauthorized, expired, revoked, or tampered."""
 
 
+class ApprovalTenantError(ApprovalError):
+    """Raised when an actor attempts to inspect, modify, approve, or route an approval across tenant boundaries."""
+
+
 def _ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
@@ -35,16 +40,36 @@ class ApprovalService:
     """Manages enterprise approvals: routing, self-approval denial, multi-level, delegation, escalation, and safe execution."""
 
     @staticmethod
+    def _assert_same_tenant(req: ApprovalRequest, actor: User) -> None:
+        """Fail closed whenever actor active organization differs from the approval's owning tenant."""
+        actor_org = actor.active_organization_id
+        if req.organization_id and actor_org != req.organization_id:
+            raise ApprovalTenantError(
+                "Cross-tenant approval access denied: request belongs to another organization."
+            )
+        if not req.organization_id and actor_org:
+            # Legacy untagged request cannot be mutated from another tenant context unless explicitly matched
+            return
+
+    @staticmethod
+    def _get_tenant_policy(db: Session, organization_id: Optional[str]) -> Optional[SecurityPolicy]:
+        q = db.query(SecurityPolicy).filter(SecurityPolicy.is_active.is_(True))
+        if organization_id:
+            q = q.filter(SecurityPolicy.organization_id == organization_id)
+        return q.order_by(SecurityPolicy.updated_at.desc()).first()
+
+    @staticmethod
     def _can_act_as_approver(db: Session, *, req: ApprovalRequest, reviewer: User) -> bool:
         """Verify reviewer has authority over the target organization/department/assignment."""
         if not reviewer.is_active:
             return False
         if not reviewer.effective_permissions.get("can_approve_actions", False):
             return False
-        if req.organization_id and reviewer.organization_id and req.organization_id != reviewer.organization_id:
+        reviewer_org = reviewer.active_organization_id
+        if req.organization_id != reviewer_org:
             return False
 
-        role_name = reviewer.role.name if reviewer.role else ""
+        role_name = reviewer.active_role_name
         if role_name in {"admin", "organization_owner", "company_administrator", "security_administrator"}:
             return True
         if req.delegated_to_user_id and reviewer.id == req.delegated_to_user_id:
@@ -54,10 +79,16 @@ class ApprovalService:
         if req.escalation_approver_id and reviewer.id == req.escalation_approver_id:
             return True
         if req.department_id:
-            dept = db.query(Department).filter(Department.id == req.department_id).first()
+            dept = (
+                db.query(Department)
+                .filter(
+                    Department.id == req.department_id,
+                    Department.organization_id == req.organization_id if req.organization_id else True,
+                )
+                .first()
+            )
             if dept and dept.manager_user_id == reviewer.id:
                 return True
-        # Legacy analyst role or authorized_approver without narrower assignment
         if req.assigned_approver_id is None and role_name in {"analyst", "authorized_approver", "department_manager"}:
             return True
         return False
@@ -74,6 +105,7 @@ class ApprovalService:
         req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
         if not req:
             raise ApprovalError("Approval request not found.")
+        cls._assert_same_tenant(req, reviewer)
         if req.status != "PENDING":
             raise ApprovalError(f"Approval request is already '{req.status}'.")
 
@@ -81,19 +113,14 @@ class ApprovalService:
         if not tool_call:
             raise ApprovalError("Associated ToolCall record not found.")
 
-        active_policy = (
-            db.query(SecurityPolicy)
-            .filter(SecurityPolicy.is_active.is_(True))
-            .order_by(SecurityPolicy.updated_at.desc())
-            .first()
-        )
-        role_name = reviewer.role.name if reviewer.role else ""
+        active_policy = cls._get_tenant_policy(db, req.organization_id)
+        role_name = reviewer.active_role_name
 
         # 1. Self-approval protection
         if reviewer.id == req.requested_by_user_id:
             allow_self_policy = bool(getattr(active_policy, "allow_self_approval", False))
             exec_self_allowed = (
-                reviewer.manager_id is None
+                reviewer.active_manager_id is None
                 and role_name in {"admin", "org_owner", "organization_owner"}
                 and float(req.amount_usd or 0.0)
                 < float(getattr(active_policy, "approval_amount_threshold_usd", 500.0) or 500.0)
@@ -402,6 +429,7 @@ class ApprovalService:
             event_type="APPROVAL_EXECUTED",
             severity="INFO",
             source_type="GATEWAY",
+            organization_id=req.organization_id,
             agent_id=req.external_agent_id,
             action_code=tool_call.action_code,
             decision="ALLOW",
@@ -429,6 +457,7 @@ class ApprovalService:
         req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
         if not req:
             raise ApprovalError("Approval request not found.")
+        cls._assert_same_tenant(req, reviewer)
         if req.status != "PENDING":
             raise ApprovalError(f"Approval request is already '{req.status}'.")
         if not cls._can_act_as_approver(db, req=req, reviewer=reviewer):
@@ -493,6 +522,7 @@ class ApprovalService:
             event_type="APPROVAL_REJECTED",
             severity="MEDIUM",
             source_type="GATEWAY",
+            organization_id=req.organization_id,
             agent_id=req.external_agent_id,
             action_code=tool_call.action_code,
             decision="BLOCK",
@@ -507,8 +537,9 @@ class ApprovalService:
             "executed": False,
         }
 
-    @staticmethod
+    @classmethod
     def revoke(
+        cls,
         db: Session,
         *,
         approval_id: str,
@@ -518,6 +549,7 @@ class ApprovalService:
         req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
         if not req:
             raise ApprovalError("Approval request not found.")
+        cls._assert_same_tenant(req, reviewer)
         if req.status not in {"PENDING", "APPROVED"}:
             raise ApprovalError(f"Cannot revoke approval in state '{req.status}'.")
 
@@ -554,8 +586,9 @@ class ApprovalService:
         db.commit()
         return {"approval_id": req.id, "status": "REVOKED"}
 
-    @staticmethod
+    @classmethod
     def cancel(
+        cls,
         db: Session,
         *,
         approval_id: str,
@@ -565,6 +598,7 @@ class ApprovalService:
         req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
         if not req:
             raise ApprovalError("Approval request not found.")
+        cls._assert_same_tenant(req, actor)
         if req.status != "PENDING":
             raise ApprovalError(f"Cannot cancel approval in state '{req.status}'.")
         if actor.id != req.requested_by_user_id and not actor.effective_permissions.get("can_approve_actions", False):
@@ -615,6 +649,7 @@ class ApprovalService:
         req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
         if not req:
             raise ApprovalError("Approval request not found.")
+        cls._assert_same_tenant(req, actor)
         if req.status != "PENDING":
             raise ApprovalError("Only PENDING approval requests can be delegated.")
         if not cls._can_act_as_approver(db, req=req, reviewer=actor):
@@ -623,6 +658,21 @@ class ApprovalService:
         delegate = db.query(User).filter(User.id == delegate_user_id, User.is_active.is_(True)).first()
         if not delegate:
             raise ApprovalError("Target delegate user not found or inactive.")
+        if req.organization_id:
+            del_mem = (
+                db.query(OrganizationMembership)
+                .filter(
+                    OrganizationMembership.organization_id == req.organization_id,
+                    OrganizationMembership.user_id == delegate.id,
+                    OrganizationMembership.is_active.is_(True),
+                )
+                .first()
+            )
+            if not del_mem and delegate.organization_id != req.organization_id:
+                raise ApprovalTenantError("Cannot delegate approval to a user outside this organization.")
+            if del_mem is not None:
+                delegate._active_org_id = req.organization_id
+                delegate._active_membership = del_mem
         if delegate.id == req.requested_by_user_id:
             raise ApprovalError("Cannot delegate an approval back to the original requester.")
         if not delegate.effective_permissions.get("can_approve_actions", False):
@@ -669,8 +719,9 @@ class ApprovalService:
         db.commit()
         return {"approval_id": req.id, "delegated_to": delegate.email, "status": req.status}
 
-    @staticmethod
+    @classmethod
     def escalate(
+        cls,
         db: Session,
         *,
         approval_id: str,
@@ -680,6 +731,7 @@ class ApprovalService:
         req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
         if not req:
             raise ApprovalError("Approval request not found.")
+        cls._assert_same_tenant(req, actor)
         if req.status != "PENDING":
             raise ApprovalError("Only PENDING requests can be escalated.")
 
@@ -690,7 +742,27 @@ class ApprovalService:
             else None
         )
         if not target_user:
-            admins = db.query(User).filter(User.is_active.is_(True)).all()
+            if req.organization_id:
+                mem_uids = [
+                    r[0]
+                    for r in db.query(OrganizationMembership.user_id)
+                    .filter(
+                        OrganizationMembership.organization_id == req.organization_id,
+                        OrganizationMembership.is_active.is_(True),
+                    )
+                    .all()
+                ]
+                admins = (
+                    db.query(User)
+                    .filter(
+                        User.is_active.is_(True),
+                        (User.organization_id == req.organization_id)
+                        | (User.id.in_(mem_uids) if mem_uids else False),
+                    )
+                    .all()
+                )
+            else:
+                admins = db.query(User).filter(User.is_active.is_(True)).all()
             for u in admins:
                 if (
                     u.id != req.requested_by_user_id
@@ -731,13 +803,14 @@ class ApprovalService:
 
     @staticmethod
     def process_reminders(db: Session, *, actor: User, older_than_minutes: int = 0) -> Dict[str, Any]:
-        """Send reminder notifications for aging pending approvals (never sends secrets)."""
+        """Send reminder notifications for aging pending approvals in actor's tenant."""
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(0, older_than_minutes))
-        pending = (
-            db.query(ApprovalRequest)
-            .filter(ApprovalRequest.status == "PENDING", ApprovalRequest.created_at <= cutoff)
-            .all()
+        q = db.query(ApprovalRequest).filter(
+            ApprovalRequest.status == "PENDING", ApprovalRequest.created_at <= cutoff
         )
+        if actor.active_organization_id:
+            q = q.filter(ApprovalRequest.organization_id == actor.active_organization_id)
+        pending = q.all()
         reminded = []
         for req in pending:
             target = (

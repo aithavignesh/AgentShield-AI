@@ -1,5 +1,16 @@
 export type DecisionType = "ALLOW" | "BLOCK" | "REQUIRE_APPROVAL";
 
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  slug: string;
+  domain: string;
+  industry: string;
+  role: string;
+  is_default: boolean;
+  is_current: boolean;
+}
+
 export interface User {
   id: string;
   email: string;
@@ -7,6 +18,8 @@ export interface User {
   role: string;
   department?: string | null;
   organization_id?: string | null;
+  organization_name?: string | null;
+  organizations?: OrganizationSummary[];
   department_id?: string | null;
   team_id?: string | null;
   manager_id?: string | null;

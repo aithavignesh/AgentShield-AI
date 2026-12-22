@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import authenticate_token_string, get_current_user, require_tenant_id
 from app.database.session import get_db
 from app.models import SecurityEvent, User
 from app.monitoring.event_bus import live_event_bus
@@ -19,6 +19,7 @@ router = APIRouter(prefix="/api/v2/monitor", tags=["Live Security Monitor"])
 def _serialize_event(ev: SecurityEvent) -> dict:
     return {
         "id": ev.id,
+        "organization_id": ev.organization_id,
         "event_category": ev.event_category,
         "event_type": ev.event_type,
         "severity": ev.severity,
@@ -40,9 +41,10 @@ def list_security_events(
     decision: Optional[str] = Query(default=None),
     limit: int = Query(default=60, ge=1, le=200),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(SecurityEvent)
+    tenant_id = require_tenant_id(current_user)
+    query = db.query(SecurityEvent).filter(SecurityEvent.organization_id == tenant_id)
     if event_category:
         query = query.filter(SecurityEvent.event_category == event_category)
     if severity:
@@ -64,18 +66,20 @@ def list_security_events(
 
 @router.get("/stream")
 async def stream_security_events(
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    """Server-Sent Events (SSE) stream of live Content Monitoring and Runtime Action events."""
+    """Server-Sent Events (SSE) stream scoped strictly to the caller's active tenant."""
+    tenant_id = require_tenant_id(current_user)
     queue = live_event_bus.subscribe()
 
     async def event_generator():
         try:
-            yield f"data: {json.dumps({'type': 'connected', 'message': 'Live monitor stream active'})}\n\n"
+            yield f"data: {json.dumps({'type': 'connected', 'organization_id': tenant_id, 'message': 'Live monitor stream active'})}\n\n"
             while True:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15.0)
-                    yield f"data: {json.dumps(event)}\n\n"
+                    if event.get("organization_id") == tenant_id:
+                        yield f"data: {json.dumps(event)}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
         finally:
@@ -85,14 +89,34 @@ async def stream_security_events(
 
 
 @router.websocket("/ws")
-async def websocket_security_events(websocket: WebSocket):
-    """WebSocket stream for real-time security monitoring updates."""
+async def websocket_security_events(
+    websocket: WebSocket,
+    token: Optional[str] = Query(default=None),
+    org_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Authenticated WebSocket stream delivering live events strictly for the verified tenant."""
+    auth_header = websocket.headers.get("authorization")
+    raw_token = token or (
+        auth_header.split(" ", 1)[1].strip()
+        if auth_header and auth_header.lower().startswith("bearer ")
+        else ""
+    )
+    user = authenticate_token_string(db, raw_token, requested_org_id=org_id)
+    tenant_id = user.active_organization_id if user else None
+    db.close()
+
+    if not user or not tenant_id:
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
     queue = live_event_bus.subscribe()
     try:
         while True:
             event = await queue.get()
-            await websocket.send_json(event)
+            if event.get("organization_id") == tenant_id:
+                await websocket.send_json(event)
     except WebSocketDisconnect:
         pass
     finally:

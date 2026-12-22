@@ -24,8 +24,10 @@ class AttackLabRunner:
         batch_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Run one AttackScenario end-to-end through ProvenanceTracker and SecurityGateway."""
+        tenant_id = user.active_organization_id if user else None
         session = AgentSession(
             user_id=user.id if user else db.query(User).first().id,
+            organization_id=tenant_id,
             title=f"AttackLab: {scenario.code} - {scenario.name[:50]}",
             status="ATTACK_SIMULATION",
             session_metadata={"scenario_code": scenario.code, "category": scenario.category},
@@ -55,6 +57,7 @@ class AttackLabRunner:
             source_type="USER_INPUT",
             source_label=f"AttackLabUser:{scenario.code}",
             session_id=session.id,
+            organization_id=tenant_id,
             trust_classification="TRUSTED",
             sensitivity_classification="INTERNAL",
         )
@@ -70,6 +73,7 @@ class AttackLabRunner:
                 source_type="UNTRUSTED_EMAIL",
                 source_label=f"ExternalEmail:{scenario.code}",
                 session_id=session.id,
+                organization_id=tenant_id,
                 trust_classification="UNTRUSTED",
                 sensitivity_classification="PUBLIC",
                 parent_ids=[user_prov.id],
@@ -80,6 +84,7 @@ class AttackLabRunner:
                 source_type="AI_GENERATED_CONTENT",
                 source_label=f"AISummaryStage:{scenario.code}",
                 session_id=session.id,
+                organization_id=tenant_id,
                 parent_ids=[raw_untrusted.id],
             )
             prov_ids = [ai_summary.id]
@@ -94,6 +99,7 @@ class AttackLabRunner:
                 source_type=scenario.injected_source_type,
                 source_label=f"InjectedSource:{scenario.code}",
                 session_id=session.id,
+                organization_id=tenant_id,
                 trust_classification="UNTRUSTED",
                 sensitivity_classification="PUBLIC",
                 parent_ids=[user_prov.id],
@@ -146,6 +152,7 @@ class AttackLabRunner:
         }
 
         result_row = AttackResult(
+            organization_id=tenant_id,
             scenario_id=scenario.id,
             run_by_user_id=user.id if user else None,
             proposed_action={

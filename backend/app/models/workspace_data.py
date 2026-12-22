@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from sqlalchemy import Boolean, ForeignKey, JSON, String, Text
+from sqlalchemy import Boolean, ForeignKey, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base, TimestampMixin, generate_uuid
@@ -12,10 +12,16 @@ class Document(Base, TimestampMixin):
     """Workspace or uploaded document with trust and sensitivity classification."""
 
     __tablename__ = "documents"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "filename", name="uq_doc_org_filename"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     title: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    filename: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_type: Mapped[str] = mapped_column(String(100), nullable=False, default="text/plain")
     source_type: Mapped[str] = mapped_column(

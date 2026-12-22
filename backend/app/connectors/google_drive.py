@@ -25,7 +25,11 @@ class GoogleDriveConnector(BaseConnector):
     def is_configured(self, db: Session, user: User) -> bool:
         conn = (
             db.query(IntegrationConnection)
-            .filter_by(user_id=user.id, provider=self.provider)
+            .filter_by(
+                user_id=user.id,
+                organization_id=user.active_organization_id,
+                provider=self.provider,
+            )
             .first()
         )
         return bool(conn and conn.status == "CONNECTED" and GoogleOAuthService.get_access_token(conn))
@@ -147,10 +151,18 @@ class GoogleDriveConnector(BaseConnector):
                 processing_step="GOOGLE_DRIVE_READONLY_INGESTED",
             )
 
-            existing = db.query(Document).filter(Document.filename == f"gdrive_{fname}").first()
+            existing = (
+                db.query(Document)
+                .filter(
+                    Document.organization_id == user.active_organization_id,
+                    Document.filename == f"gdrive_{fname}",
+                )
+                .first()
+            )
             if not existing and text:
                 db.add(
                     Document(
+                        organization_id=user.active_organization_id,
                         title=f"Drive: {fname}",
                         filename=f"gdrive_{fname}",
                         content=text,
@@ -169,6 +181,7 @@ class GoogleDriveConnector(BaseConnector):
                 event_type="DRIVE_FILE_SCANNED",
                 severity="HIGH" if inj["detected"] else "INFO",
                 source_type="GOOGLE_DRIVE",
+                organization_id=user.active_organization_id,
                 decision="ALERT" if inj["detected"] else "CLEAN",
                 title=(
                     f"Suspicious Instructions in Drive File: {fname}"
@@ -198,6 +211,7 @@ class GoogleDriveConnector(BaseConnector):
             AuditLog(
                 event_type="GOOGLE_DRIVE_SYNC_COMPLETED",
                 actor_user_id=user.id,
+                organization_id=user.active_organization_id,
                 session_id=session_id,
                 decision="ALLOW",
                 risk_level="LOW",

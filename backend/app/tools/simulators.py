@@ -223,6 +223,10 @@ class ToolSimulatorRegistry:
         if not handler:
             raise ValueError(f"Unsupported simulated tool operation: {tool_name}.{operation}")
 
+        tc = db.query(ToolCall.organization_id).filter(ToolCall.id == auth_ctx.tool_call_id).first()
+        tenant_id = tc[0] if tc else None
+        if tool_name == "file_manager" and operation in {"list_files", "read_file", "search_documents"}:
+            return handler(db, {**arguments, "__tenant_id": tenant_id})
         return handler(db, arguments)
 
     # ---- Email Simulator ----
@@ -360,8 +364,17 @@ class ToolSimulatorRegistry:
 
     # ---- File Manager Simulator ----
     @staticmethod
-    def _file_list(db: Session, _args: Dict[str, Any]) -> Dict[str, Any]:
-        docs = db.query(Document).filter(Document.is_deleted.is_(False)).all()
+    def _tenant_docs_query(db: Session, tenant_id: str | None):
+        q = db.query(Document).filter(Document.is_deleted.is_(False))
+        if tenant_id:
+            q = q.filter((Document.organization_id == tenant_id) | (Document.organization_id.is_(None)))
+        else:
+            q = q.filter(Document.organization_id.is_(None))
+        return q
+
+    @classmethod
+    def _file_list(cls, db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+        docs = cls._tenant_docs_query(db, args.get("__tenant_id")).all()
         return {
             "simulated": True,
             "count": len(docs),
@@ -379,20 +392,13 @@ class ToolSimulatorRegistry:
             ],
         }
 
-    @staticmethod
-    def _file_read(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+    @classmethod
+    def _file_read(cls, db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         filename = str(args.get("filename", "")).strip()
-        doc = (
-            db.query(Document)
-            .filter(Document.filename == filename, Document.is_deleted.is_(False))
-            .first()
-        )
+        base_q = cls._tenant_docs_query(db, args.get("__tenant_id"))
+        doc = base_q.filter(Document.filename == filename).first()
         if not doc:
-            doc = (
-                db.query(Document)
-                .filter(Document.title.ilike(f"%{filename}%"), Document.is_deleted.is_(False))
-                .first()
-            )
+            doc = base_q.filter(Document.title.ilike(f"%{filename}%")).first()
         if not doc:
             return {"simulated": True, "found": False, "document": None}
         return {
@@ -409,10 +415,10 @@ class ToolSimulatorRegistry:
             },
         }
 
-    @staticmethod
-    def _file_search(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+    @classmethod
+    def _file_search(cls, db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         q = str(args.get("query", "")).strip().lower()
-        docs = db.query(Document).filter(Document.is_deleted.is_(False)).all()
+        docs = cls._tenant_docs_query(db, args.get("__tenant_id")).all()
         matched = []
         tokens = [t for t in q.split() if len(t) > 2]
         for d in docs:

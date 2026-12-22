@@ -61,12 +61,17 @@ class AgentOrchestrator:
         if session_id:
             session = (
                 self.db.query(AgentSession)
-                .filter(AgentSession.id == session_id, AgentSession.user_id == self.user.id)
+                .filter(
+                    AgentSession.id == session_id,
+                    AgentSession.user_id == self.user.id,
+                    AgentSession.organization_id == self.user.active_organization_id,
+                )
                 .first()
             )
             if not session:
                 session = AgentSession(
                     user_id=self.user.id,
+                    organization_id=self.user.active_organization_id,
                     title=user_prompt[:80],
                     status="ACTIVE",
                 )
@@ -75,6 +80,7 @@ class AgentOrchestrator:
         else:
             session = AgentSession(
                 user_id=self.user.id,
+                organization_id=self.user.active_organization_id,
                 title=user_prompt[:80],
                 status="ACTIVE",
             )
@@ -126,6 +132,7 @@ class AgentOrchestrator:
             source_type="USER_INPUT",
             source_label=f"User:{self.user.email}",
             session_id=state["session_id"],
+            organization_id=self.user.active_organization_id,
             trust_classification="TRUSTED",
             sensitivity_classification="INTERNAL",
         )

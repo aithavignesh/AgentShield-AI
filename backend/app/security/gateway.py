@@ -25,6 +25,7 @@ from app.models import (
     AuditLog,
     Department,
     ExternalAgent,
+    OrganizationMembership,
     Role,
     SecurityAssessment,
     SecurityPolicy,
@@ -51,13 +52,13 @@ class SecurityGateway:
     """Enforces runtime security checks before any simulated tool or adapter is permitted to run."""
 
     @classmethod
-    def get_active_policy(cls, db: Session) -> Optional[SecurityPolicy]:
-        return (
-            db.query(SecurityPolicy)
-            .filter(SecurityPolicy.is_active.is_(True))
-            .order_by(SecurityPolicy.updated_at.desc())
-            .first()
-        )
+    def get_active_policy(
+        cls, db: Session, organization_id: Optional[str] = None
+    ) -> Optional[SecurityPolicy]:
+        query = db.query(SecurityPolicy).filter(SecurityPolicy.is_active.is_(True))
+        if organization_id:
+            query = query.filter(SecurityPolicy.organization_id == organization_id)
+        return query.order_by(SecurityPolicy.updated_at.desc()).first()
 
     @classmethod
     def _resolve_approval_routing(
@@ -71,7 +72,10 @@ class SecurityGateway:
         amount_usd: float,
     ) -> Dict[str, Any]:
         """Resolve primary approver (manager -> dept manager -> org approver), escalation target, and levels."""
-        org_id = requester.organization_id if requester else (policy.organization_id if policy else None)
+        org_id = (
+            (requester.active_organization_id if requester else None)
+            or (policy.organization_id if policy else None)
+        )
         assigned: Optional[User] = None
         routing_reason = "Organization administrator fallback"
 
@@ -114,7 +118,23 @@ class SecurityGateway:
             role_ids = [r.id for r in approver_roles]
             q = db.query(User).filter(User.is_active.is_(True), User.role_id.in_(role_ids))
             if org_id:
-                q = q.filter(User.organization_id == org_id)
+                mem_uids = [
+                    row[0]
+                    for row in db.query(OrganizationMembership.user_id)
+                    .filter(
+                        OrganizationMembership.organization_id == org_id,
+                        OrganizationMembership.is_active.is_(True),
+                        OrganizationMembership.role_id.in_(role_ids),
+                    )
+                    .all()
+                ]
+                q = db.query(User).filter(
+                    User.is_active.is_(True),
+                    (
+                        ((User.organization_id == org_id) & User.role_id.in_(role_ids))
+                        | (User.id.in_(mem_uids) if mem_uids else False)
+                    ),
+                )
             candidates = q.all()
             for cand in candidates:
                 if requester is None or cand.id != requester.id:
@@ -135,12 +155,29 @@ class SecurityGateway:
             .all()
         )
         if admin_roles:
+            admin_rids = [r.id for r in admin_roles]
             eq = db.query(User).filter(
                 User.is_active.is_(True),
-                User.role_id.in_([r.id for r in admin_roles]),
+                User.role_id.in_(admin_rids),
             )
             if org_id:
-                eq = eq.filter(User.organization_id == org_id)
+                mem_admin_uids = [
+                    row[0]
+                    for row in db.query(OrganizationMembership.user_id)
+                    .filter(
+                        OrganizationMembership.organization_id == org_id,
+                        OrganizationMembership.is_active.is_(True),
+                        OrganizationMembership.role_id.in_(admin_rids),
+                    )
+                    .all()
+                ]
+                eq = db.query(User).filter(
+                    User.is_active.is_(True),
+                    (
+                        ((User.organization_id == org_id) & User.role_id.in_(admin_rids))
+                        | (User.id.in_(mem_admin_uids) if mem_admin_uids else False)
+                    ),
+                )
             for cand in eq.all():
                 if (assigned is None or cand.id != assigned.id) and (
                     requester is None or cand.id != requester.id
@@ -201,20 +238,28 @@ class SecurityGateway:
         """Intercept a proposed tool call, run all security analyzers, enforce decision, and log."""
         start_time = time.perf_counter()
         settings = get_settings()
-        policy = cls.get_active_policy(db)
+        user_org_id = user.active_organization_id if user is not None else None
+        org_id = (
+            external_agent.organization_id
+            if external_agent is not None
+            else user_org_id
+        )
+        policy = cls.get_active_policy(db, organization_id=org_id)
+        if org_id is None and policy is not None:
+            org_id = policy.organization_id
         policy_version = policy.version if policy else 1
         agent_id = external_agent.id if external_agent else None
-        org_id = (
-            (external_agent.organization_id if external_agent else None)
-            or (user.organization_id if user else None)
-            or (policy.organization_id if policy else None)
-        )
         dept_id = (
             (external_agent.department_id if external_agent else None)
-            or (user.department_id if user else None)
+            or (user.active_department_id if user else None)
         )
         department = (
-            db.query(Department).filter(Department.id == dept_id).first()
+            db.query(Department)
+            .filter(
+                Department.id == dept_id,
+                Department.organization_id == org_id if org_id else True,
+            )
+            .first()
             if dept_id
             else None
         )
@@ -426,6 +471,7 @@ class SecurityGateway:
         tool_call.latency_ms = int(latency_ms)
 
         assessment = SecurityAssessment(
+            organization_id=org_id,
             tool_call_id=tool_call.id,
             policy_id=policy.id if policy else None,
             action_code=action_code,
@@ -612,6 +658,7 @@ class SecurityGateway:
                             severity="CRITICAL",
                             source_type="GATEWAY",
                             agent_id=agent_id,
+                            organization_id=org_id,
                             action_code=action_code,
                             decision="BLOCK",
                             title=f"Agent Auto-Suspended: {external_agent.name}",
@@ -664,6 +711,7 @@ class SecurityGateway:
             severity=policy_eval.get("risk_level", "LOW") if decision != "ALLOW" else "INFO",
             source_type="EXTERNAL_AGENT" if external_agent else "PLAYGROUND",
             agent_id=agent_id,
+            organization_id=org_id,
             action_code=action_code,
             decision=decision,
             title=f"{decision}: {tool_name}.{operation} ({action_code})",

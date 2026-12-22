@@ -95,6 +95,7 @@ def disconnect_provider(
         db.query(IntegrationConnection)
         .filter(
             IntegrationConnection.user_id == current_user.id,
+            IntegrationConnection.organization_id == current_user.active_organization_id,
             IntegrationConnection.provider == provider,
         )
         .first()
@@ -106,6 +107,7 @@ def disconnect_provider(
     conn.encrypted_credentials = None
     db.add(
         AuditLog(
+            organization_id=current_user.active_organization_id,
             event_type="CONNECTOR_DISCONNECTED",
             actor_user_id=current_user.id,
             decision="ALLOW",

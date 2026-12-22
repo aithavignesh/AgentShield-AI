@@ -57,11 +57,21 @@ class MonitoringService:
         title: str,
         summary: str,
         agent_id: Optional[str] = None,
+        organization_id: Optional[str] = None,
         action_code: Optional[str] = None,
         decision: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SecurityEvent:
+        resolved_org_id = organization_id
+        if resolved_org_id is None and agent_id:
+            from app.models.gateway_v2 import ExternalAgent
+
+            ag = db.query(ExternalAgent.organization_id).filter(ExternalAgent.id == agent_id).first()
+            if ag:
+                resolved_org_id = ag[0]
+
         ev = SecurityEvent(
+            organization_id=resolved_org_id,
             event_category=event_category,
             event_type=event_type,
             severity=severity,
@@ -78,6 +88,7 @@ class MonitoringService:
 
         payload = {
             "id": ev.id,
+            "organization_id": ev.organization_id,
             "event_category": ev.event_category,
             "event_type": ev.event_type,
             "severity": ev.severity,

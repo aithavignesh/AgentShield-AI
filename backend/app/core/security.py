@@ -32,18 +32,25 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
-def create_access_token(subject: str, role: str, expires_delta: Optional[timedelta] = None) -> str:
-    """Create a signed JWT access token."""
+def create_access_token(
+    subject: str,
+    role: str,
+    expires_delta: Optional[timedelta] = None,
+    organization_id: Optional[str] = None,
+) -> str:
+    """Create a signed JWT access token bound to user identity, role, and active tenant."""
     settings = get_settings()
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     )
-    payload = {
+    payload: Dict[str, Any] = {
         "sub": subject,
         "role": role,
         "exp": expire,
         "iat": datetime.now(timezone.utc),
     }
+    if organization_id:
+        payload["org_id"] = organization_id
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 

@@ -54,8 +54,41 @@ class User(Base, TimestampMixin):
     )
 
     @property
+    def active_organization_id(self) -> Optional[str]:
+        """Return request-validated active tenant organization ID."""
+        override = getattr(self, "_active_org_id", None)
+        return override if override is not None else self.organization_id
+
+    @property
+    def active_role_name(self) -> str:
+        """Return role name scoped to the active tenant membership when available."""
+        membership = getattr(self, "_active_membership", None)
+        if membership is not None and membership.role is not None:
+            return membership.role.name
+        return self.role.name if self.role else "viewer"
+
+    @property
+    def active_department_id(self) -> Optional[str]:
+        membership = getattr(self, "_active_membership", None)
+        if membership is not None:
+            return membership.department_id
+        return self.department_id
+
+    @property
+    def active_manager_id(self) -> Optional[str]:
+        membership = getattr(self, "_active_membership", None)
+        if membership is not None:
+            return membership.manager_id
+        return self.manager_id
+
+    @property
     def effective_permissions(self) -> dict:
-        """Merge role default permissions with per-employee granular overrides."""
+        """Merge role default permissions with per-employee granular overrides for active tenant."""
+        membership = getattr(self, "_active_membership", None)
+        if membership is not None:
+            base = dict((membership.role.permissions if membership.role else {}) or {})
+            base.update(membership.user_permissions or {})
+            return base
         base = dict((self.role.permissions if self.role else {}) or {})
         overrides = self.user_permissions or {}
         base.update(overrides)

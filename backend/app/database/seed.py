@@ -12,6 +12,7 @@ from app.models import (
     EmailMessage,
     ModelConfiguration,
     Organization,
+    OrganizationMembership,
     Role,
     SecurityPolicy,
     Team,
@@ -345,12 +346,38 @@ def seed_all(db: Session) -> dict:
         if spec["role"] == "admin":
             admin_user = user
 
-    # Wire manager_id & department managers in second pass
+    # Wire manager_id, OrganizationMembership, & department managers in second pass
     for spec in user_specs:
         u = users_by_email[spec["email"]]
         mgr_email = spec.get("manager_email")
         if mgr_email and mgr_email in users_by_email and not u.manager_id:
             u.manager_id = users_by_email[mgr_email].id
+        existing_mem = (
+            db.query(OrganizationMembership)
+            .filter(
+                OrganizationMembership.organization_id == org.id,
+                OrganizationMembership.user_id == u.id,
+            )
+            .first()
+        )
+        if not existing_mem:
+            db.add(
+                OrganizationMembership(
+                    organization_id=org.id,
+                    user_id=u.id,
+                    role_id=u.role_id,
+                    department_id=u.department_id,
+                    team_id=u.team_id,
+                    manager_id=u.manager_id,
+                    job_title=u.job_title,
+                    user_permissions=u.user_permissions or {},
+                    is_active=u.is_active,
+                    is_default=True,
+                )
+            )
+            db.flush()
+        elif not existing_mem.manager_id and u.manager_id:
+            existing_mem.manager_id = u.manager_id
 
     if depts_by_name["AI Security Engineering"].manager_user_id is None and admin_user:
         depts_by_name["AI Security Engineering"].manager_user_id = admin_user.id

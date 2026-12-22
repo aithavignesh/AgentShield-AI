@@ -197,11 +197,24 @@ test("AgentShield AI red-and-white enterprise UI/UX full end-to-end, theme & res
   await expect(page.getByText("email.send_email")).toBeVisible({ timeout: 10000 });
 
   // 12. Policy Management + Policy Simulator
-  // 11.5 Organization & Governance
+  // 11.5 Organization & Governance (+ Multi-Tenant Onboarding & Switching)
   await nav.getByRole("link", { name: "Organization" }).click();
   await expect(page).toHaveURL(/\/organization/);
   await expect(page.getByText(/Acme Cyber Defense Corp/i)).toBeVisible({ timeout: 10000 });
   await expect(page.getByText(/Reporting Hierarchy & Employee Directory/i)).toBeVisible();
+  const onboardedTenant = `E2E Tenant ${Date.now()}`;
+  await page.getByPlaceholder("Organization Name (e.g. NovaBank AI)").fill(onboardedTenant);
+  await page.getByRole("button", { name: /Onboard Isolated Organization/i }).click();
+  await expect(
+    page.locator("div.rounded-lg.border", { hasText: onboardedTenant }).getByRole("button", { name: "Selected" }),
+  ).toBeVisible({ timeout: 10000 });
+  await page
+    .locator("div.rounded-lg.border", { hasText: "Acme Cyber Defense Corp" })
+    .getByRole("button", { name: "Switch" })
+    .click();
+  await expect(
+    page.locator("div.rounded-lg.border", { hasText: "Acme Cyber Defense Corp" }).getByRole("button", { name: "Selected" }),
+  ).toBeVisible({ timeout: 10000 });
   await assertNoHorizontalOverflow(page, "Organization 1440");
 
   // 12. Policy Management & Simulator

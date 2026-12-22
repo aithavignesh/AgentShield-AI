@@ -22,7 +22,7 @@ import {
   SectionHeader,
   TableSkeleton,
 } from "@/components/ui/primitives";
-import { apiFetch, getWebSocketBase } from "@/services/api";
+import { apiFetch, getAuthToken, getWebSocketBase } from "@/services/api";
 import {
   AgentHealthTelemetry,
   GatewayActionTrace,
@@ -66,7 +66,10 @@ export default function LiveMonitorPage() {
   });
 
   useEffect(() => {
-    const wsUrl = `${getWebSocketBase()}/api/v2/monitor/ws`;
+    const token = getAuthToken();
+    const wsUrl = token
+      ? `${getWebSocketBase()}/api/v2/monitor/ws?token=${encodeURIComponent(token)}`
+      : `${getWebSocketBase()}/api/v2/monitor/ws`;
     let ws: WebSocket | null = null;
     try {
       ws = new WebSocket(wsUrl);

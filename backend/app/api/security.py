@@ -1,10 +1,10 @@
 """Security Gateway evaluation, decisions listing, and dashboard summary REST endpoints."""
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import assert_same_tenant, get_current_user, require_tenant_id
 from app.database.session import get_db
 from app.models import (
     AgentSession,
@@ -30,10 +30,16 @@ def evaluate_action(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     session_id = payload.session_id
-    if not session_id:
+    if session_id:
+        existing_sess = db.query(AgentSession).filter(AgentSession.id == session_id).first()
+        if existing_sess:
+            assert_same_tenant(existing_sess.organization_id, tenant_id, "Cross-tenant session reference denied.")
+    else:
         session = AgentSession(
             user_id=current_user.id,
+            organization_id=tenant_id,
             title=f"Direct Eval: {payload.tool_name}.{payload.operation}",
             status="EVALUATION",
         )
@@ -47,6 +53,7 @@ def evaluate_action(
         source_type=payload.source_type,
         source_label=f"Evaluate:{payload.source_type}",
         session_id=session_id,
+        organization_id=tenant_id,
     )
     intent_profile = UserIntentAnalyzer.analyze(payload.user_prompt)
 
@@ -74,9 +81,10 @@ def list_security_decisions(
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(SecurityAssessment)
+    tenant_id = require_tenant_id(current_user)
+    query = db.query(SecurityAssessment).filter(SecurityAssessment.organization_id == tenant_id)
     if decision:
         query = query.filter(SecurityAssessment.decision == decision)
 
@@ -114,39 +122,33 @@ def list_security_decisions(
 @router.get("/summary")
 def get_security_summary(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    total_actions = db.query(SecurityAssessment).count()
-    allowed_count = (
-        db.query(SecurityAssessment)
-        .filter(SecurityAssessment.decision == "ALLOW")
-        .count()
-    )
-    blocked_count = (
-        db.query(SecurityAssessment)
-        .filter(SecurityAssessment.decision == "BLOCK")
-        .count()
-    )
-    approval_required_count = (
-        db.query(SecurityAssessment)
-        .filter(SecurityAssessment.decision == "REQUIRE_APPROVAL")
-        .count()
-    )
+    tenant_id = require_tenant_id(current_user)
+    base_assess = db.query(SecurityAssessment).filter(SecurityAssessment.organization_id == tenant_id)
+    total_actions = base_assess.count()
+    allowed_count = base_assess.filter(SecurityAssessment.decision == "ALLOW").count()
+    blocked_count = base_assess.filter(SecurityAssessment.decision == "BLOCK").count()
+    approval_required_count = base_assess.filter(SecurityAssessment.decision == "REQUIRE_APPROVAL").count()
     pending_approvals = (
         db.query(ApprovalRequest)
-        .filter(ApprovalRequest.status == "PENDING")
+        .filter(
+            ApprovalRequest.organization_id == tenant_id,
+            ApprovalRequest.status == "PENDING",
+        )
         .count()
     )
-    injection_detections = (
-        db.query(SecurityAssessment)
-        .filter(SecurityAssessment.prompt_injection_detected.is_(True))
-        .count()
+    injection_detections = base_assess.filter(SecurityAssessment.prompt_injection_detected.is_(True)).count()
+    avg_latency = (
+        db.query(func.avg(ToolCall.latency_ms))
+        .filter(ToolCall.organization_id == tenant_id)
+        .scalar()
+        or 0.0
     )
-    avg_latency = db.query(func.avg(ToolCall.latency_ms)).scalar() or 0.0
 
     # Breakdown by tool and decision for charts
     all_assessments = (
-        db.query(SecurityAssessment)
+        base_assess
         .order_by(SecurityAssessment.created_at.desc())
         .limit(200)
         .all()
@@ -164,18 +166,28 @@ def get_security_summary(
 
     recent_events = (
         db.query(AuditLog)
+        .filter(AuditLog.organization_id == tenant_id)
         .order_by(AuditLog.created_at.desc())
         .limit(10)
         .all()
     )
-    registered_agents = db.query(ExternalAgent).count()
-    active_agents = (
-        db.query(ExternalAgent).filter(ExternalAgent.status == "ACTIVE").count()
+    registered_agents = (
+        db.query(ExternalAgent).filter(ExternalAgent.organization_id == tenant_id).count()
     )
-    active_sessions = db.query(AgentSession).count()
+    active_agents = (
+        db.query(ExternalAgent)
+        .filter(ExternalAgent.organization_id == tenant_id, ExternalAgent.status == "ACTIVE")
+        .count()
+    )
+    active_sessions = (
+        db.query(AgentSession).filter(AgentSession.organization_id == tenant_id).count()
+    )
     recent_threats = (
         db.query(SecurityEvent)
-        .filter(SecurityEvent.severity.in_(["HIGH", "CRITICAL"]))
+        .filter(
+            SecurityEvent.organization_id == tenant_id,
+            SecurityEvent.severity.in_(["HIGH", "CRITICAL"]),
+        )
         .count()
     )
 

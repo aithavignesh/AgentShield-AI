@@ -16,6 +16,7 @@ from app.models.organization import (
     Department,
     EmployeeInvitation,
     Organization,
+    OrganizationMembership,
     OutboxNotification,
     Team,
 )
@@ -27,6 +28,7 @@ from app.models.workspace_data import DatabaseRecord, Document, EmailMessage
 __all__ = [
     "Base",
     "Organization",
+    "OrganizationMembership",
     "Department",
     "Team",
     "EmployeeInvitation",

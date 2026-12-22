@@ -47,11 +47,13 @@ class GoogleOAuthService:
                 ),
             }
 
+        tenant_id = user.active_organization_id
         state_token = f"{provider}:{secrets.token_urlsafe(24)}"
         conn = (
             db.query(IntegrationConnection)
             .filter(
                 IntegrationConnection.user_id == user.id,
+                IntegrationConnection.organization_id == tenant_id,
                 IntegrationConnection.provider == provider,
             )
             .first()
@@ -59,6 +61,7 @@ class GoogleOAuthService:
         if not conn:
             conn = IntegrationConnection(
                 user_id=user.id,
+                organization_id=tenant_id,
                 provider=provider,
                 display_name=f"Google {provider.replace('_', ' ').title()}",
                 status="OAUTH_REQUIRED",
@@ -107,6 +110,7 @@ class GoogleOAuthService:
             db.query(IntegrationConnection)
             .filter(
                 IntegrationConnection.user_id == user.id,
+                IntegrationConnection.organization_id == user.active_organization_id,
                 IntegrationConnection.provider == provider,
             )
             .first()
@@ -143,6 +147,7 @@ class GoogleOAuthService:
         if not conn:
             conn = IntegrationConnection(
                 user_id=user.id,
+                organization_id=user.active_organization_id,
                 provider=provider,
                 display_name=f"Google {provider.replace('_', ' ').title()}",
                 scopes=tokens.get("scope", "").split() or [],
@@ -159,6 +164,7 @@ class GoogleOAuthService:
             AuditLog(
                 event_type="OAUTH_CONNECTED",
                 actor_user_id=user.id,
+                organization_id=user.active_organization_id,
                 decision="ALLOW",
                 risk_level="LOW",
                 origin_source="SYSTEM_POLICY",

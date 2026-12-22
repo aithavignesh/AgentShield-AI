@@ -1,4 +1,4 @@
-"""Enterprise Organization Governance REST APIs (Org, Departments, Teams, Employees, Hierarchy, Notifications)."""
+"""Multi-Tenant Enterprise Organization Governance REST APIs (Orgs, Onboarding, Switching, Depts, Teams, Employees, Notifications)."""
 
 from datetime import datetime, timedelta, timezone
 import secrets
@@ -8,7 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_permission
+from app.api.auth import _to_user_response
+from app.api.deps import (
+    assert_same_tenant,
+    get_current_user,
+    require_permission,
+    require_tenant_id,
+    resolve_tenant_context,
+)
 from app.core.security import create_access_token, hash_api_key, hash_password
 from app.database.session import get_db
 from app.models import (
@@ -16,13 +23,29 @@ from app.models import (
     Department,
     EmployeeInvitation,
     Organization,
+    OrganizationMembership,
     OutboxNotification,
     Role,
     Team,
     User,
 )
+from app.services.tenant import (
+    ensure_membership,
+    list_user_organizations,
+    provision_organization,
+)
 
 router = APIRouter(prefix="/api/org", tags=["Enterprise Organization"])
+
+
+class OrganizationCreateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    domain: str = Field(default="enterprise.local", min_length=3, max_length=120)
+    industry: str = Field(default="Enterprise AI Security", max_length=100)
+
+
+class OrganizationSwitchRequest(BaseModel):
+    organization_id: str = Field(min_length=1, max_length=64)
 
 
 class OrgProfileUpdate(BaseModel):
@@ -72,19 +95,177 @@ class AcceptInvitationRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 
 
-def _get_or_create_default_org(db: Session) -> Organization:
-    org = db.query(Organization).filter(Organization.is_active.is_(True)).first()
-    if not org:
-        org = Organization(
-            name="AgentShield Enterprise",
-            slug="agentshield-enterprise",
-            domain="agentshield.local",
-            industry="Enterprise Technology",
-            is_active=True,
+def _is_org_member(db: Session, user_id: str, tenant_id: str) -> bool:
+    mem = (
+        db.query(OrganizationMembership)
+        .filter(
+            OrganizationMembership.organization_id == tenant_id,
+            OrganizationMembership.user_id == user_id,
+            OrganizationMembership.is_active.is_(True),
         )
-        db.add(org)
-        db.flush()
-    return org
+        .first()
+    )
+    if mem is not None:
+        return True
+    u = db.query(User).filter(User.id == user_id, User.organization_id == tenant_id).first()
+    return u is not None
+
+
+def _get_org_members_rows(db: Session, tenant_id: str):
+    """Return list of (User, Optional[OrganizationMembership]) strictly within tenant_id."""
+    memberships = (
+        db.query(OrganizationMembership)
+        .filter(OrganizationMembership.organization_id == tenant_id)
+        .all()
+    )
+    mem_by_uid = {m.user_id: m for m in memberships}
+    member_uids = set(mem_by_uid.keys())
+
+    users_in_org = (
+        db.query(User)
+        .filter((User.organization_id == tenant_id) | (User.id.in_(member_uids) if member_uids else False))
+        .order_by(User.created_at.asc())
+        .all()
+    )
+    return [(u, mem_by_uid.get(u.id)) for u in users_in_org]
+
+
+@router.get("/my-organizations")
+def get_my_organizations(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return only organizations where the authenticated user is an active member."""
+    return {
+        "active_organization_id": current_user.active_organization_id,
+        "items": list_user_organizations(db, current_user),
+    }
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_organization(
+    payload: OrganizationCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Onboard a brand-new isolated tenant organization owned by the creator and switch into it."""
+    clean_name = payload.name.strip()
+    if db.query(Organization).filter(Organization.name == clean_name).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Organization '{clean_name}' already exists.",
+        )
+
+    org, _membership, policy = provision_organization(
+        db,
+        name=clean_name,
+        domain=payload.domain,
+        industry=payload.industry,
+        owner=current_user,
+    )
+    db.add(
+        AuditLog(
+            event_type="ORGANIZATION_CREATED",
+            actor_user_id=current_user.id,
+            organization_id=org.id,
+            decision="ALLOW",
+            risk_level="LOW",
+            origin_source="USER_INPUT",
+            explanation=f"Created and onboarded isolated organization '{org.name}'.",
+            details={"organization_id": org.id, "slug": org.slug, "policy_id": policy.id},
+        )
+    )
+    db.commit()
+    db.refresh(org)
+
+    resolve_tenant_context(db, current_user, jwt_org_id=org.id)
+    new_token = create_access_token(
+        current_user.id,
+        current_user.active_role_name,
+        organization_id=org.id,
+    )
+    return {
+        "organization": {
+            "id": org.id,
+            "name": org.name,
+            "slug": org.slug,
+            "domain": org.domain,
+            "industry": org.industry,
+            "role": current_user.active_role_name,
+        },
+        "access_token": new_token,
+        "user": _to_user_response(current_user, db).model_dump(),
+    }
+
+
+@router.post("/switch")
+def switch_organization(
+    payload: OrganizationSwitchRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Switch active tenant context ONLY to an organization where the user holds an active membership."""
+    target_id = payload.organization_id.strip()
+    org = (
+        db.query(Organization)
+        .filter(Organization.id == target_id, Organization.is_active.is_(True))
+        .first()
+    )
+    if not org:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found.")
+
+    membership = (
+        db.query(OrganizationMembership)
+        .filter(
+            OrganizationMembership.organization_id == org.id,
+            OrganizationMembership.user_id == current_user.id,
+            OrganizationMembership.is_active.is_(True),
+        )
+        .first()
+    )
+    if not membership and current_user.organization_id != org.id:
+        db.add(
+            AuditLog(
+                event_type="CROSS_TENANT_SWITCH_DENIED",
+                actor_user_id=current_user.id,
+                organization_id=current_user.active_organization_id,
+                decision="BLOCK",
+                risk_level="HIGH",
+                origin_source="USER_INPUT",
+                explanation=f"Blocked unauthorized organization switch attempt by {current_user.email} to org {org.id}.",
+                details={"target_organization_id": org.id},
+            )
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant access denied: you are not an active member of this organization.",
+        )
+
+    resolve_tenant_context(db, current_user, jwt_org_id=org.id)
+    new_token = create_access_token(
+        current_user.id,
+        current_user.active_role_name,
+        organization_id=org.id,
+    )
+    db.add(
+        AuditLog(
+            event_type="TENANT_CONTEXT_SWITCHED",
+            actor_user_id=current_user.id,
+            organization_id=org.id,
+            decision="ALLOW",
+            risk_level="LOW",
+            origin_source="USER_INPUT",
+            explanation=f"User {current_user.email} switched active organization context to '{org.name}'.",
+            details={"organization_id": org.id},
+        )
+    )
+    db.commit()
+    return {
+        "active_organization_id": org.id,
+        "access_token": new_token,
+        "user": _to_user_response(current_user, db).model_dump(),
+    }
 
 
 @router.get("/profile")
@@ -92,12 +273,11 @@ def get_org_profile(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    org = None
-    if current_user.organization_id:
-        org = db.query(Organization).filter(Organization.id == current_user.organization_id).first()
+    tenant_id = require_tenant_id(current_user)
+    org = db.query(Organization).filter(Organization.id == tenant_id).first()
     if not org:
-        org = _get_or_create_default_org(db)
-        db.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found.")
+    member_count = len(_get_org_members_rows(db, tenant_id))
     return {
         "id": org.id,
         "name": org.name,
@@ -107,7 +287,7 @@ def get_org_profile(
         "settings": org.settings_json or {},
         "is_active": org.is_active,
         "department_count": db.query(Department).filter(Department.organization_id == org.id).count(),
-        "employee_count": db.query(User).filter(User.organization_id == org.id).count(),
+        "employee_count": member_count,
     }
 
 
@@ -117,8 +297,23 @@ def update_org_profile(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("can_manage_organization")),
 ):
-    org = _get_or_create_default_org(db)
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    tenant_id = require_tenant_id(current_user)
+    org = db.query(Organization).filter(Organization.id == tenant_id).first()
+    if not org:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found.")
+
+    updates = payload.model_dump(exclude_unset=True)
+    if "name" in updates and updates["name"]:
+        conflict = (
+            db.query(Organization)
+            .filter(Organization.name == updates["name"].strip(), Organization.id != org.id)
+            .first()
+        )
+        if conflict:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Organization name already in use.")
+        updates["name"] = updates["name"].strip()
+
+    for k, v in updates.items():
         setattr(org, k, v)
     db.add(
         AuditLog(
@@ -139,13 +334,24 @@ def update_org_profile(
 @router.get("/departments")
 def list_departments(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    depts = db.query(Department).order_by(Department.name.asc()).all()
+    tenant_id = require_tenant_id(current_user)
+    depts = (
+        db.query(Department)
+        .filter(Department.organization_id == tenant_id)
+        .order_by(Department.name.asc())
+        .all()
+    )
+    member_rows = _get_org_members_rows(db, tenant_id)
     items = []
     for d in depts:
         mgr = db.query(User).filter(User.id == d.manager_user_id).first() if d.manager_user_id else None
-        member_count = db.query(User).filter(User.department_id == d.id).count()
+        member_count = sum(
+            1
+            for u, mem in member_rows
+            if ((mem.department_id if mem else u.department_id) == d.id)
+        )
         items.append(
             {
                 "id": d.id,
@@ -170,14 +376,20 @@ def create_department(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("can_manage_organization")),
 ):
-    org = _get_or_create_default_org(db)
+    tenant_id = require_tenant_id(current_user)
+    if payload.manager_user_id and not _is_org_member(db, payload.manager_user_id, tenant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Department manager must belong to your active organization.",
+        )
+
     existing = db.query(Department).filter(
-        Department.organization_id == org.id, Department.name == payload.name.strip()
+        Department.organization_id == tenant_id, Department.name == payload.name.strip()
     ).first()
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Department name already exists.")
     dept = Department(
-        organization_id=org.id,
+        organization_id=tenant_id,
         name=payload.name.strip(),
         description=payload.description.strip(),
         manager_user_id=payload.manager_user_id,
@@ -191,7 +403,7 @@ def create_department(
         AuditLog(
             event_type="DEPARTMENT_CREATED",
             actor_user_id=current_user.id,
-            organization_id=org.id,
+            organization_id=tenant_id,
             decision="ALLOW",
             risk_level="LOW",
             origin_source="USER_INPUT",
@@ -200,15 +412,21 @@ def create_department(
         )
     )
     db.commit()
-    return {"id": dept.id, "name": dept.name, "max_spend_usd": dept.max_spend_usd}
+    return {"id": dept.id, "organization_id": dept.organization_id, "name": dept.name, "max_spend_usd": dept.max_spend_usd}
 
 
 @router.get("/teams")
 def list_teams(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    teams = db.query(Team).order_by(Team.name.asc()).all()
+    tenant_id = require_tenant_id(current_user)
+    teams = (
+        db.query(Team)
+        .filter(Team.organization_id == tenant_id)
+        .order_by(Team.name.asc())
+        .all()
+    )
     items = []
     for t in teams:
         dept = db.query(Department).filter(Department.id == t.department_id).first()
@@ -216,13 +434,14 @@ def list_teams(
         items.append(
             {
                 "id": t.id,
+                "organization_id": t.organization_id,
                 "department_id": t.department_id,
                 "department_name": dept.name if dept else None,
                 "name": t.name,
                 "description": t.description,
                 "lead_user_id": t.lead_user_id,
                 "lead_email": lead.email if lead else None,
-                "member_count": db.query(User).filter(User.team_id == t.id).count(),
+                "member_count": db.query(User).filter(User.organization_id == tenant_id, User.team_id == t.id).count(),
             }
         )
     return {"items": items}
@@ -234,11 +453,19 @@ def create_team(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("can_manage_organization")),
 ):
+    tenant_id = require_tenant_id(current_user)
     dept = db.query(Department).filter(Department.id == payload.department_id).first()
     if not dept:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department not found.")
+    assert_same_tenant(dept.organization_id, tenant_id, "Cannot create a team under another tenant's department.")
+    if payload.lead_user_id and not _is_org_member(db, payload.lead_user_id, tenant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Team lead must belong to your active organization.",
+        )
+
     team = Team(
-        organization_id=dept.organization_id,
+        organization_id=tenant_id,
         department_id=dept.id,
         name=payload.name.strip(),
         description=payload.description.strip(),
@@ -246,7 +473,7 @@ def create_team(
     )
     db.add(team)
     db.commit()
-    return {"id": team.id, "name": team.name, "department_id": team.department_id}
+    return {"id": team.id, "organization_id": team.organization_id, "name": team.name, "department_id": team.department_id}
 
 
 @router.get("/roles")
@@ -272,38 +499,46 @@ def list_roles(
 def list_employees(
     department_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    q = db.query(User)
-    if department_id:
-        q = q.filter(User.department_id == department_id)
-    users = q.order_by(User.created_at.asc()).all()
+    tenant_id = require_tenant_id(current_user)
+    member_rows = _get_org_members_rows(db, tenant_id)
+
     items = []
-    for u in users:
-        dept = db.query(Department).filter(Department.id == u.department_id).first() if u.department_id else None
-        mgr = db.query(User).filter(User.id == u.manager_id).first() if u.manager_id else None
+    for u, mem in member_rows:
+        eff_dept_id = mem.department_id if mem else u.department_id
+        if department_id and eff_dept_id != department_id:
+            continue
+        eff_role = mem.role if (mem and mem.role) else u.role
+        eff_mgr_id = mem.manager_id if mem else u.manager_id
+        eff_perms = dict((eff_role.permissions if eff_role else {}) or {})
+        eff_perms.update((mem.user_permissions if mem else u.user_permissions) or {})
+        dept = db.query(Department).filter(Department.id == eff_dept_id).first() if eff_dept_id else None
+        mgr = db.query(User).filter(User.id == eff_mgr_id).first() if eff_mgr_id else None
         items.append(
             {
                 "id": u.id,
                 "email": u.email,
                 "full_name": u.full_name,
-                "job_title": u.job_title,
-                "role": u.role.name if u.role else "employee",
-                "role_id": u.role_id,
-                "organization_id": u.organization_id,
-                "department_id": u.department_id,
+                "job_title": (mem.job_title if mem else None) or u.job_title,
+                "role": eff_role.name if eff_role else "employee",
+                "role_id": eff_role.id if eff_role else u.role_id,
+                "organization_id": tenant_id,
+                "department_id": eff_dept_id,
                 "department": dept.name if dept else u.department,
-                "team_id": u.team_id,
-                "manager_id": u.manager_id,
+                "team_id": mem.team_id if mem else u.team_id,
+                "manager_id": eff_mgr_id,
                 "manager_email": mgr.email if mgr else None,
                 "manager_name": mgr.full_name if mgr else None,
-                "is_active": u.is_active,
-                "user_permissions": u.user_permissions or {},
-                "effective_permissions": u.effective_permissions,
+                "is_active": bool(u.is_active and (mem.is_active if mem else True)),
+                "user_permissions": (mem.user_permissions if mem else u.user_permissions) or {},
+                "effective_permissions": eff_perms,
             }
         )
+
     invitations = (
         db.query(EmployeeInvitation)
+        .filter(EmployeeInvitation.organization_id == tenant_id)
         .order_by(EmployeeInvitation.created_at.desc())
         .limit(50)
         .all()
@@ -330,7 +565,22 @@ def invite_employee(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("can_manage_organization")),
 ):
-    org = _get_or_create_default_org(db)
+    tenant_id = require_tenant_id(current_user)
+    org = db.query(Organization).filter(Organization.id == tenant_id).first()
+    if not org:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found.")
+
+    if payload.department_id:
+        dept = db.query(Department).filter(Department.id == payload.department_id).first()
+        if not dept:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department not found.")
+        assert_same_tenant(dept.organization_id, tenant_id, "Cannot assign an employee to another tenant's department.")
+    if payload.manager_user_id and not _is_org_member(db, payload.manager_user_id, tenant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Assigned manager must belong to your active organization.",
+        )
+
     role_obj = db.query(Role).filter(Role.name == payload.role_name).first()
     if not role_obj:
         role_obj = db.query(Role).filter(Role.name == "employee").first() or db.query(Role).first()
@@ -366,6 +616,7 @@ def invite_employee(
     db.commit()
     return {
         "id": inv.id,
+        "organization_id": inv.organization_id,
         "email": inv.email,
         "role_name": role_obj.name,
         "status": inv.status,
@@ -419,6 +670,18 @@ def accept_employee_invitation(
     inv.status = "ACCEPTED"
     db.add(user)
     db.flush()
+    ensure_membership(
+        db,
+        organization_id=inv.organization_id,
+        user=user,
+        role_id=inv.role_id,
+        department_id=inv.department_id,
+        team_id=inv.team_id,
+        manager_id=inv.manager_user_id,
+        job_title=inv.job_title,
+        is_active=True,
+        is_default=True,
+    )
     db.add(
         AuditLog(
             event_type="INVITATION_ACCEPTED",
@@ -433,7 +696,11 @@ def accept_employee_invitation(
     )
     db.commit()
     db.refresh(user)
-    access_token = create_access_token(user.id, role_obj.name if role_obj else "employee")
+    access_token = create_access_token(
+        user.id,
+        role_obj.name if role_obj else "employee",
+        organization_id=inv.organization_id,
+    )
     return {
         "access_token": access_token,
         "user": {
@@ -441,6 +708,7 @@ def accept_employee_invitation(
             "email": user.email,
             "full_name": user.full_name,
             "role": role_obj.name if role_obj else "employee",
+            "organization_id": inv.organization_id,
             "department_id": user.department_id,
             "manager_id": user.manager_id,
         },
@@ -454,14 +722,46 @@ def update_employee(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("can_manage_organization")),
 ):
+    tenant_id = require_tenant_id(current_user)
     emp = db.query(User).filter(User.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Employee not found.")
+
+    mem = (
+        db.query(OrganizationMembership)
+        .filter(
+            OrganizationMembership.organization_id == tenant_id,
+            OrganizationMembership.user_id == emp.id,
+        )
+        .first()
+    )
+    if not mem and emp.organization_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant access denied: employee belongs to another organization.",
+        )
+
+    if payload.department_id:
+        dept = db.query(Department).filter(Department.id == payload.department_id).first()
+        if not dept:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department not found.")
+        assert_same_tenant(dept.organization_id, tenant_id, "Cannot move employee to another tenant's department.")
+    if payload.team_id:
+        team = db.query(Team).filter(Team.id == payload.team_id).first()
+        if not team:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found.")
+        assert_same_tenant(team.organization_id, tenant_id, "Cannot move employee to another tenant's team.")
+
     if payload.manager_id:
         if payload.manager_id == emp.id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="An employee cannot be assigned as their own manager.",
+            )
+        if not _is_org_member(db, payload.manager_id, tenant_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Assigned manager must belong to your active organization.",
             )
         cursor_id = payload.manager_id
         seen = {emp.id}
@@ -472,22 +772,39 @@ def update_employee(
                     detail="Circular reporting hierarchy is not permitted.",
                 )
             seen.add(cursor_id)
+            parent_mem = (
+                db.query(OrganizationMembership)
+                .filter(
+                    OrganizationMembership.organization_id == tenant_id,
+                    OrganizationMembership.user_id == cursor_id,
+                )
+                .first()
+            )
             parent = db.query(User).filter(User.id == cursor_id).first()
-            cursor_id = parent.manager_id if parent else None
+            cursor_id = (
+                parent_mem.manager_id
+                if parent_mem and parent_mem.manager_id
+                else (parent.manager_id if parent else None)
+            )
 
     updates = payload.model_dump(exclude_unset=True)
     if "department_id" in updates and updates["department_id"]:
         dept = db.query(Department).filter(Department.id == updates["department_id"]).first()
-        if dept:
+        if dept and emp.organization_id == tenant_id:
             emp.department = dept.name
-    for k, v in updates.items():
-        setattr(emp, k, v)
+
+    if mem:
+        for k, v in updates.items():
+            setattr(mem, k, v)
+    if emp.organization_id == tenant_id or mem is None:
+        for k, v in updates.items():
+            setattr(emp, k, v)
 
     db.add(
         AuditLog(
             event_type="EMPLOYEE_UPDATED",
             actor_user_id=current_user.id,
-            organization_id=emp.organization_id,
+            organization_id=tenant_id,
             decision="ALLOW",
             risk_level="MEDIUM",
             origin_source="USER_INPUT",
@@ -497,36 +814,46 @@ def update_employee(
     )
     db.commit()
     db.refresh(emp)
+    eff_role = mem.role if (mem and mem.role) else emp.role
+    eff_perms = dict((eff_role.permissions if eff_role else {}) or {})
+    eff_perms.update((mem.user_permissions if mem else emp.user_permissions) or {})
     return {
         "id": emp.id,
         "email": emp.email,
-        "role": emp.role.name if emp.role else None,
-        "department_id": emp.department_id,
-        "manager_id": emp.manager_id,
-        "is_active": emp.is_active,
-        "effective_permissions": emp.effective_permissions,
+        "organization_id": tenant_id,
+        "role": eff_role.name if eff_role else None,
+        "department_id": mem.department_id if mem else emp.department_id,
+        "manager_id": mem.manager_id if mem else emp.manager_id,
+        "is_active": bool(emp.is_active and (mem.is_active if mem else True)),
+        "effective_permissions": eff_perms,
     }
 
 
 @router.get("/hierarchy")
 def get_org_hierarchy(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    users = db.query(User).order_by(User.full_name.asc()).all()
-    nodes = [
-        {
-            "id": u.id,
-            "full_name": u.full_name,
-            "email": u.email,
-            "job_title": u.job_title,
-            "role": u.role.name if u.role else "employee",
-            "department": u.department,
-            "manager_id": u.manager_id,
-            "is_active": u.is_active,
-        }
-        for u in users
-    ]
+    tenant_id = require_tenant_id(current_user)
+    member_rows = _get_org_members_rows(db, tenant_id)
+    nodes = []
+    for u, mem in member_rows:
+        eff_role = mem.role if (mem and mem.role) else u.role
+        eff_dept_id = mem.department_id if mem else u.department_id
+        dept = db.query(Department).filter(Department.id == eff_dept_id).first() if eff_dept_id else None
+        nodes.append(
+            {
+                "id": u.id,
+                "full_name": u.full_name,
+                "email": u.email,
+                "job_title": (mem.job_title if mem else None) or u.job_title,
+                "role": eff_role.name if eff_role else "employee",
+                "department": dept.name if dept else u.department,
+                "manager_id": mem.manager_id if mem else u.manager_id,
+                "is_active": bool(u.is_active and (mem.is_active if mem else True)),
+            }
+        )
+    nodes.sort(key=lambda item: item["full_name"].lower())
     return {"nodes": nodes}
 
 
@@ -536,9 +863,11 @@ def list_outbox_notifications(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     q = db.query(OutboxNotification).filter(
+        OutboxNotification.organization_id == tenant_id,
         (OutboxNotification.recipient_user_id == current_user.id)
-        | (OutboxNotification.recipient_user_id.is_(None))
+        | (OutboxNotification.recipient_user_id.is_(None)),
     )
     if unread_only:
         q = q.filter(OutboxNotification.is_read.is_(False))
@@ -567,9 +896,11 @@ def mark_notification_read(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     n = db.query(OutboxNotification).filter(OutboxNotification.id == notification_id).first()
     if not n:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found.")
+    assert_same_tenant(n.organization_id, tenant_id, "Cannot access another organization's notification.")
     if n.recipient_user_id and n.recipient_user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your notification.")
     n.is_read = True

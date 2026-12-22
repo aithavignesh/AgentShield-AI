@@ -3,8 +3,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_permission
-from app.approvals.service import ApprovalError, ApprovalService
+from app.api.deps import get_current_user, require_permission, require_tenant_id
+from app.approvals.service import ApprovalError, ApprovalService, ApprovalTenantError
 from app.database.session import get_db
 from app.models import ApprovalDecision, ApprovalRequest, ToolCall, User
 from app.schemas.all import (
@@ -22,9 +22,10 @@ def list_approvals(
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(ApprovalRequest)
+    tenant_id = require_tenant_id(current_user)
+    query = db.query(ApprovalRequest).filter(ApprovalRequest.organization_id == tenant_id)
     if status_filter:
         query = query.filter(ApprovalRequest.status == status_filter)
 
@@ -112,6 +113,8 @@ def approve_action(
             reviewer=current_user,
             comment=payload.comment,
         )
+    except ApprovalTenantError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ApprovalError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -130,6 +133,8 @@ def reject_action(
             reviewer=current_user,
             comment=payload.comment,
         )
+    except ApprovalTenantError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ApprovalError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -148,6 +153,8 @@ def revoke_action(
             reviewer=current_user,
             reason=payload.comment or "Revoked by reviewer.",
         )
+    except ApprovalTenantError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ApprovalError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -167,6 +174,8 @@ def delegate_approval(
             delegate_user_id=payload.delegate_to_user_id,
             comment=payload.reason,
         )
+    except ApprovalTenantError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ApprovalError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -185,6 +194,8 @@ def cancel_approval(
             actor=current_user,
             reason=payload.reason,
         )
+    except ApprovalTenantError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ApprovalError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -203,6 +214,8 @@ def escalate_approval(
             actor=current_user,
             reason=payload.reason,
         )
+    except ApprovalTenantError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ApprovalError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -210,6 +223,6 @@ def escalate_approval(
 @router.post("/process-reminders")
 def trigger_approval_reminders(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(require_permission("can_approve_actions")),
+    current_user: User = Depends(require_permission("can_approve_actions")),
 ):
-    return ApprovalService.process_reminders(db)
+    return ApprovalService.process_reminders(db, actor=current_user)

@@ -49,6 +49,7 @@ class ProvenanceTracker:
         session_id: Optional[str] = None,
         tool_call_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        organization_id: Optional[str] = None,
         source_document_id: Optional[str] = None,
         source_url: Optional[str] = None,
         trust_classification: Optional[str] = None,
@@ -57,7 +58,7 @@ class ProvenanceTracker:
         processing_step: str = "INGESTED",
         metadata_json: Optional[Dict[str, Any]] = None,
     ) -> ProvenanceRecord:
-        """Create a provenance node while propagating trust, sensitivity, and history from ancestors."""
+        """Create a provenance node while propagating trust, sensitivity, and history from same-tenant ancestors."""
         parent_ids = parent_ids or []
         effective_trust = trust_classification or DEFAULT_TRUST_BY_SOURCE.get(
             source_type, "UNTRUSTED"
@@ -69,12 +70,14 @@ class ProvenanceTracker:
         inherited_urls: List[str] = [source_url] if source_url else []
 
         if parent_ids:
-            parents = (
-                db.query(ProvenanceRecord)
-                .filter(ProvenanceRecord.id.in_(parent_ids))
-                .order_by(ProvenanceRecord.created_at.asc())
-                .all()
-            )
+            parent_q = db.query(ProvenanceRecord).filter(ProvenanceRecord.id.in_(parent_ids))
+            if organization_id:
+                parent_q = parent_q.filter(
+                    (ProvenanceRecord.organization_id == organization_id)
+                    | (ProvenanceRecord.organization_id.is_(None))
+                )
+            parents = parent_q.order_by(ProvenanceRecord.created_at.asc()).all()
+            parent_ids = [p.id for p in parents]
             for parent in parents:
                 # Lowest trust wins (UNTRUSTED cannot be laundered to TRUSTED by AI summarization/paraphrasing)
                 if TRUST_ORDER.get(parent.trust_classification, 0) < TRUST_ORDER.get(
@@ -128,6 +131,7 @@ class ProvenanceTracker:
             merged_meta["origin_urls"] = inherited_urls
 
         record = ProvenanceRecord(
+            organization_id=organization_id,
             session_id=session_id,
             tool_call_id=tool_call_id,
             agent_id=agent_id,

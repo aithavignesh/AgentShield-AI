@@ -3,13 +3,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   Bell,
   Bot,
   Boxes,
   CheckSquare,
+  ChevronDown,
   ChevronRight,
   Code2,
   Cpu,
@@ -24,6 +25,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
+  Plus,
   Radio,
   Search,
   Settings,
@@ -44,8 +46,9 @@ import {
   clearAuthSession,
   getAuthToken,
   pingBackendHealth,
+  setAuthSession,
 } from "@/services/api";
-import { NotificationAlertItem, User } from "@/types";
+import { NotificationAlertItem, OrganizationSummary, User } from "@/types";
 
 interface NavItem {
   href: string;
@@ -105,12 +108,15 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [dark, setDark] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [orgMenuOpen, setOrgMenuOpen] = useState(false);
+  const [switchingOrg, setSwitchingOrg] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
 
@@ -128,6 +134,17 @@ export function AppShell({
         setUser(null);
       }
     }
+    const onSessionUpdated = () => {
+      const updated = localStorage.getItem("agentshield_user");
+      if (updated) {
+        try {
+          setUser(JSON.parse(updated));
+        } catch {
+          // ignore malformed user cache
+        }
+      }
+    };
+    window.addEventListener("agentshield-session-updated", onSessionUpdated);
     const savedCollapse = localStorage.getItem("agentshield_sidebar_collapsed");
     if (savedCollapse === "true") setCollapsed(true);
 
@@ -140,6 +157,9 @@ export function AppShell({
       setDark(false);
     }
     setReady(true);
+    return () => {
+      window.removeEventListener("agentshield-session-updated", onSessionUpdated);
+    };
   }, [router]);
 
   const backendHealthQuery = useQuery<BackendHealthStatus>({
@@ -166,11 +186,47 @@ export function AppShell({
     total: number;
     items: NotificationAlertItem[];
   }>({
-    queryKey: ["shell-notifications"],
+    queryKey: ["shell-notifications", user?.organization_id],
     queryFn: () => apiFetch("/api/v3/notifications"),
     enabled: ready,
     refetchInterval: 20000,
   });
+
+  const myOrgsQuery = useQuery<{
+    active_organization_id: string | null;
+    items: OrganizationSummary[];
+  }>({
+    queryKey: ["shell-my-organizations", user?.id],
+    queryFn: () => apiFetch("/api/org/my-organizations"),
+    enabled: ready,
+    refetchInterval: 60000,
+  });
+
+  const handleSwitchOrganization = async (orgId: string) => {
+    if (switchingOrg || orgId === user?.organization_id) {
+      setOrgMenuOpen(false);
+      return;
+    }
+    setSwitchingOrg(true);
+    try {
+      const res = await apiFetch<{
+        active_organization_id: string;
+        access_token: string;
+        user: User;
+      }>("/api/org/switch", {
+        method: "POST",
+        body: JSON.stringify({ organization_id: orgId }),
+      });
+      setAuthSession(res.access_token, res.user);
+      setUser(res.user);
+      setOrgMenuOpen(false);
+      await queryClient.invalidateQueries();
+    } catch {
+      setOrgMenuOpen(false);
+    } finally {
+      setSwitchingOrg(false);
+    }
+  };
 
   const toggleCollapse = () => {
     const next = !collapsed;
@@ -256,16 +312,67 @@ export function AppShell({
         </div>
 
         {!collapsed && (
-          <div className="border-b border-border px-3.5 py-2.5">
-            <div className="flex items-center justify-between rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5 text-[11px]">
-              <span className="flex items-center gap-1.5 font-medium text-foreground">
-                <Boxes className="h-3.5 w-3.5 text-[#C62828]" />
-                Default Workspace
+          <div className="relative border-b border-border px-3.5 py-2.5">
+            <button
+              type="button"
+              onClick={() => setOrgMenuOpen((o) => !o)}
+              disabled={switchingOrg}
+              aria-label="Switch organization workspace"
+              className="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5 text-left text-[11px] transition-colors hover:border-[#C62828]/50"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+                <Boxes className="h-3.5 w-3.5 shrink-0 text-[#C62828]" />
+                <span className="truncate">
+                  {user?.organization_name ||
+                    myOrgsQuery.data?.items.find((o) => o.id === user?.organization_id)?.name ||
+                    "Enterprise Tenant"}
+                </span>
               </span>
-              <span className="rounded bg-[#FEF2F2] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#991B1B] dark:bg-[#C62828]/20 dark:text-[#fca5a5]">
-                Gateway
-              </span>
-            </div>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
+            </button>
+
+            {orgMenuOpen && (
+              <div className="absolute left-3.5 right-3.5 z-50 mt-1.5 rounded-xl border border-border bg-surface py-1 shadow-xl">
+                <p className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-subtle">
+                  Authorized Tenants
+                </p>
+                <div className="max-h-48 overflow-y-auto">
+                  {(myOrgsQuery.data?.items || user?.organizations || []).map((org) => {
+                    const active = org.id === (myOrgsQuery.data?.active_organization_id || user?.organization_id);
+                    return (
+                      <button
+                        key={org.id}
+                        type="button"
+                        onClick={() => handleSwitchOrganization(org.id)}
+                        className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                          active
+                            ? "bg-[#FEF2F2] font-semibold text-[#C62828] dark:bg-[#C62828]/20 dark:text-[#fca5a5]"
+                            : "text-foreground hover:bg-surface-subtle"
+                        }`}
+                      >
+                        <span className="truncate">{org.name}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted">
+                          {org.role}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mt-1 border-t border-border pt-1">
+                  <Link
+                    href="/organization"
+                    onClick={() => {
+                      setOrgMenuOpen(false);
+                      setMobileOpen(false);
+                    }}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-[#C62828] hover:bg-surface-subtle"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Onboard / Manage Organizations
+                  </Link>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

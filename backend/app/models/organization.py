@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, JSON, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, TimestampMixin, generate_uuid
 
@@ -21,6 +21,42 @@ class Organization(Base, TimestampMixin):
     industry: Mapped[str] = mapped_column(String(100), nullable=False, default="Enterprise AI Security")
     settings_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class OrganizationMembership(Base, TimestampMixin):
+    """Tenant-scoped membership binding a user to an organization with an isolated role, department, and manager."""
+
+    __tablename__ = "organization_memberships"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "user_id", name="uq_org_membership_user"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    role_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("roles.id"), nullable=False, index=True
+    )
+    department_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("departments.id"), nullable=True, index=True
+    )
+    team_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("teams.id"), nullable=True
+    )
+    manager_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=True
+    )
+    job_title: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    user_permissions: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    organization: Mapped["Organization"] = relationship("Organization")
+    role: Mapped["Role"] = relationship("Role")
 
 
 class Department(Base, TimestampMixin):

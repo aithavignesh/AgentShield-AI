@@ -15,6 +15,8 @@ class UserRegisterRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     password: str = Field(min_length=8, max_length=128)
     department: Optional[str] = Field(default="Engineering", max_length=100)
+    organization_name: Optional[str] = Field(default=None, min_length=2, max_length=160)
+    organization_domain: Optional[str] = Field(default=None, max_length=160)
 
     @field_validator("email")
     @classmethod
@@ -45,6 +47,8 @@ class UserResponse(BaseModel):
     role: str
     department: Optional[str] = None
     organization_id: Optional[str] = None
+    organization_name: Optional[str] = None
+    organizations: List[Dict[str, Any]] = Field(default_factory=list)
     department_id: Optional[str] = None
     team_id: Optional[str] = None
     manager_id: Optional[str] = None

@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import assert_same_tenant, get_current_user, require_tenant_id
 from app.database.session import get_db
 from app.models import (
     AgentSession,
@@ -193,32 +193,57 @@ def _compute_agent_telemetry(
 def get_v3_dashboard(
     range: str = Query(default="7d", pattern="^(1h|24h|7d|30d)$"),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     cutoff = _cutoff_for_range(range)
     assessments = (
         db.query(SecurityAssessment)
-        .filter(SecurityAssessment.created_at >= cutoff)
+        .filter(
+            SecurityAssessment.organization_id == tenant_id,
+            SecurityAssessment.created_at >= cutoff,
+        )
         .order_by(SecurityAssessment.created_at.desc())
         .all()
     )
     tool_calls = (
         db.query(ToolCall)
-        .filter(ToolCall.created_at >= cutoff)
+        .filter(
+            ToolCall.organization_id == tenant_id,
+            ToolCall.created_at >= cutoff,
+        )
         .order_by(ToolCall.created_at.desc())
         .all()
     )
     events = (
         db.query(SecurityEvent)
-        .filter(SecurityEvent.created_at >= cutoff)
+        .filter(
+            SecurityEvent.organization_id == tenant_id,
+            SecurityEvent.created_at >= cutoff,
+        )
         .order_by(SecurityEvent.created_at.desc())
         .all()
     )
-    all_agents = db.query(ExternalAgent).order_by(ExternalAgent.created_at.desc()).all()
-    all_calls_unbounded = db.query(ToolCall).order_by(ToolCall.created_at.desc()).limit(500).all()
+    all_agents = (
+        db.query(ExternalAgent)
+        .filter(ExternalAgent.organization_id == tenant_id)
+        .order_by(ExternalAgent.created_at.desc())
+        .all()
+    )
+    all_calls_unbounded = (
+        db.query(ToolCall)
+        .filter(ToolCall.organization_id == tenant_id)
+        .order_by(ToolCall.created_at.desc())
+        .limit(500)
+        .all()
+    )
     all_assessments_unbounded = {
         a.tool_call_id: a
-        for a in db.query(SecurityAssessment).order_by(SecurityAssessment.created_at.desc()).limit(500).all()
+        for a in db.query(SecurityAssessment)
+        .filter(SecurityAssessment.organization_id == tenant_id)
+        .order_by(SecurityAssessment.created_at.desc())
+        .limit(500)
+        .all()
     }
 
     total_executions = len(assessments)
@@ -226,7 +251,12 @@ def get_v3_dashboard(
     blocked_actions = sum(1 for a in assessments if a.decision == "BLOCK")
     approval_req_actions = sum(1 for a in assessments if a.decision == "REQUIRE_APPROVAL")
     pending_approvals_count = (
-        db.query(ApprovalRequest).filter(ApprovalRequest.status == "PENDING").count()
+        db.query(ApprovalRequest)
+        .filter(
+            ApprovalRequest.organization_id == tenant_id,
+            ApprovalRequest.status == "PENDING",
+        )
+        .count()
     )
     threats_detected = sum(
         1 for a in assessments if a.prompt_injection_detected or a.decision == "BLOCK"
@@ -326,7 +356,10 @@ def get_v3_dashboard(
 
     pending_approvals = (
         db.query(ApprovalRequest)
-        .filter(ApprovalRequest.status == "PENDING")
+        .filter(
+            ApprovalRequest.organization_id == tenant_id,
+            ApprovalRequest.status == "PENDING",
+        )
         .order_by(ApprovalRequest.created_at.desc())
         .limit(5)
         .all()
@@ -363,7 +396,10 @@ def get_v3_dashboard(
 
     active_policy = (
         db.query(SecurityPolicy)
-        .filter(SecurityPolicy.is_active.is_(True))
+        .filter(
+            SecurityPolicy.organization_id == tenant_id,
+            SecurityPolicy.is_active.is_(True),
+        )
         .order_by(SecurityPolicy.updated_at.desc())
         .first()
     )
@@ -448,25 +484,42 @@ def get_v3_dashboard(
 @router.get("/agents/health")
 def get_agents_health(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    agents = db.query(ExternalAgent).order_by(ExternalAgent.created_at.desc()).all()
-    all_calls = db.query(ToolCall).order_by(ToolCall.created_at.desc()).limit(1000).all()
+    tenant_id = require_tenant_id(current_user)
+    agents = (
+        db.query(ExternalAgent)
+        .filter(ExternalAgent.organization_id == tenant_id)
+        .order_by(ExternalAgent.created_at.desc())
+        .all()
+    )
+    all_calls = (
+        db.query(ToolCall)
+        .filter(ToolCall.organization_id == tenant_id)
+        .order_by(ToolCall.created_at.desc())
+        .limit(1000)
+        .all()
+    )
     assessments = {
         a.tool_call_id: a
-        for a in db.query(SecurityAssessment).order_by(SecurityAssessment.created_at.desc()).limit(1000).all()
+        for a in db.query(SecurityAssessment)
+        .filter(SecurityAssessment.organization_id == tenant_id)
+        .order_by(SecurityAssessment.created_at.desc())
+        .limit(1000)
+        .all()
     }
     items = [_compute_agent_telemetry(db, ag, all_calls, assessments) for ag in agents]
     return {"total": len(items), "items": items}
 
 
-def _sync_incidents_from_events(db: Session) -> List[SecurityIncident]:
-    """Cluster recent blocked / HIGH / CRITICAL assessments into SecurityIncidents."""
+def _sync_incidents_from_events(db: Session, tenant_id: str) -> List[SecurityIncident]:
+    """Cluster recent blocked / HIGH / CRITICAL assessments strictly within tenant_id."""
     high_risk = (
         db.query(SecurityAssessment)
         .filter(
+            SecurityAssessment.organization_id == tenant_id,
             (SecurityAssessment.decision == "BLOCK")
-            | (SecurityAssessment.risk_level.in_(["HIGH", "CRITICAL"]))
+            | (SecurityAssessment.risk_level.in_(["HIGH", "CRITICAL"])),
         )
         .order_by(SecurityAssessment.created_at.desc())
         .limit(100)
@@ -475,9 +528,14 @@ def _sync_incidents_from_events(db: Session) -> List[SecurityIncident]:
     tc_ids = [a.tool_call_id for a in high_risk]
     tcs = {
         t.id: t
-        for t in db.query(ToolCall).filter(ToolCall.id.in_(tc_ids)).all()
+        for t in db.query(ToolCall)
+        .filter(ToolCall.organization_id == tenant_id, ToolCall.id.in_(tc_ids))
+        .all()
     } if tc_ids else {}
-    agents = {a.id: a for a in db.query(ExternalAgent).all()}
+    agents = {
+        a.id: a
+        for a in db.query(ExternalAgent).filter(ExternalAgent.organization_id == tenant_id).all()
+    }
 
     clusters: Dict[str, List[SecurityAssessment]] = defaultdict(list)
     for a in high_risk:
@@ -493,7 +551,10 @@ def _sync_incidents_from_events(db: Session) -> List[SecurityIncident]:
         clusters[f"{agent_key}:{a.action_name}:{category}"].append(a)
 
     existing_map = {
-        inc.title: inc for inc in db.query(SecurityIncident).all()
+        inc.title: inc
+        for inc in db.query(SecurityIncident)
+        .filter(SecurityIncident.organization_id == tenant_id)
+        .all()
     }
     count_base = db.query(SecurityIncident).count()
 
@@ -526,8 +587,13 @@ def _sync_incidents_from_events(db: Session) -> List[SecurityIncident]:
             inc.last_seen_at = last_seen
         else:
             count_base += 1
+            code = f"INC-{count_base:04d}"
+            while db.query(SecurityIncident).filter(SecurityIncident.incident_code == code).first():
+                count_base += 1
+                code = f"INC-{count_base:04d}"
             inc = SecurityIncident(
-                incident_code=f"INC-{count_base:04d}",
+                organization_id=tenant_id,
+                incident_code=code,
                 title=title,
                 severity=severity,
                 status="OPEN",
@@ -546,7 +612,12 @@ def _sync_incidents_from_events(db: Session) -> List[SecurityIncident]:
             existing_map[title] = inc
 
     db.commit()
-    return db.query(SecurityIncident).order_by(SecurityIncident.last_seen_at.desc()).all()
+    return (
+        db.query(SecurityIncident)
+        .filter(SecurityIncident.organization_id == tenant_id)
+        .order_by(SecurityIncident.last_seen_at.desc())
+        .all()
+    )
 
 
 def _serialize_incident(inc: SecurityIncident, notes: List[IncidentNote]) -> Dict[str, Any]:
@@ -582,14 +653,22 @@ def _serialize_incident(inc: SecurityIncident, notes: List[IncidentNote]) -> Dic
 def list_incidents(
     status_filter: Optional[str] = Query(default=None, alias="status"),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    incidents = _sync_incidents_from_events(db)
+    tenant_id = require_tenant_id(current_user)
+    incidents = _sync_incidents_from_events(db, tenant_id)
     if status_filter:
         incidents = [i for i in incidents if i.status == status_filter]
+    inc_ids = [i.id for i in incidents]
     notes_by_inc: Dict[str, List[IncidentNote]] = defaultdict(list)
-    for n in db.query(IncidentNote).order_by(IncidentNote.created_at.asc()).all():
-        notes_by_inc[n.incident_id].append(n)
+    if inc_ids:
+        for n in (
+            db.query(IncidentNote)
+            .filter(IncidentNote.incident_id.in_(inc_ids))
+            .order_by(IncidentNote.created_at.asc())
+            .all()
+        ):
+            notes_by_inc[n.incident_id].append(n)
     return {
         "total": len(incidents),
         "items": [_serialize_incident(i, notes_by_inc[i.id]) for i in incidents],
@@ -611,14 +690,17 @@ def update_incident_status(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     inc = db.query(SecurityIncident).filter(SecurityIncident.id == incident_id).first()
     if not inc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found.")
+    assert_same_tenant(inc.organization_id, tenant_id, "Cross-tenant incident access denied.")
     inc.status = payload.status
     db.add(
         AuditLog(
             event_type="INCIDENT_STATUS_UPDATED",
             actor_user_id=current_user.id,
+            organization_id=tenant_id,
             decision="ALLOW",
             risk_level="LOW",
             origin_source="USER_INPUT",
@@ -638,9 +720,11 @@ def add_incident_note(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     inc = db.query(SecurityIncident).filter(SecurityIncident.id == incident_id).first()
     if not inc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found.")
+    assert_same_tenant(inc.organization_id, tenant_id, "Cross-tenant incident access denied.")
     note = IncidentNote(
         incident_id=inc.id,
         author_user_id=current_user.id,
@@ -784,10 +868,14 @@ def export_security_report(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     cutoff = _cutoff_for_range(range)
     assessments = (
         db.query(SecurityAssessment)
-        .filter(SecurityAssessment.created_at >= cutoff)
+        .filter(
+            SecurityAssessment.organization_id == tenant_id,
+            SecurityAssessment.created_at >= cutoff,
+        )
         .order_by(SecurityAssessment.created_at.desc())
         .limit(500)
         .all()
@@ -929,13 +1017,17 @@ def list_notifications(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     pref = _get_or_create_pref(db, current_user)
     alerts: List[Dict[str, Any]] = []
 
     if pref.notify_pending_approvals:
         pending = (
             db.query(ApprovalRequest)
-            .filter(ApprovalRequest.status == "PENDING")
+            .filter(
+                ApprovalRequest.organization_id == tenant_id,
+                ApprovalRequest.status == "PENDING",
+            )
             .order_by(ApprovalRequest.created_at.desc())
             .limit(8)
             .all()
@@ -957,8 +1049,9 @@ def list_notifications(
         events = (
             db.query(SecurityEvent)
             .filter(
+                SecurityEvent.organization_id == tenant_id,
                 (SecurityEvent.severity.in_(["HIGH", "CRITICAL"]))
-                | (SecurityEvent.event_type == "AGENT_REVOKED")
+                | (SecurityEvent.event_type == "AGENT_REVOKED"),
             )
             .order_by(SecurityEvent.created_at.desc())
             .limit(12)
@@ -984,7 +1077,11 @@ def list_notifications(
     if pref.notify_connector_errors:
         conns = (
             db.query(IntegrationConnection)
-            .filter(IntegrationConnection.status == "ERROR")
+            .filter(
+                IntegrationConnection.organization_id == tenant_id,
+                IntegrationConnection.user_id == current_user.id,
+                IntegrationConnection.status == "ERROR",
+            )
             .all()
         )
         for c in conns:

@@ -51,9 +51,14 @@ def _compute_audit_chain(_mapper, connection, target: AuditLog):
         _AUDIT_CHAIN_LOCK.acquire()
         connection.info["_audit_lock_count"] = connection.info.get("_audit_lock_count", 0) + 1
 
+    org_filter = (
+        tbl.c.organization_id == target.organization_id
+        if target.organization_id is not None
+        else tbl.c.organization_id.is_(None)
+    )
     prev_row = connection.execute(
         select(tbl.c.record_hash, tbl.c.chain_seq)
-        .where(tbl.c.record_hash.isnot(None))
+        .where(tbl.c.record_hash.isnot(None), org_filter)
         .order_by(
             tbl.c.chain_seq.desc(),
             tbl.c.created_at.desc(),

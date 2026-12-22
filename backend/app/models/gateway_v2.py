@@ -87,6 +87,9 @@ class IntegrationConnection(Base, TimestampMixin):
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id"), nullable=False, index=True
     )
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     provider: Mapped[str] = mapped_column(
         String(40), nullable=False, index=True
     )  # gmail | google_drive | web_content | custom_api
@@ -108,6 +111,9 @@ class SecurityEvent(Base, TimestampMixin):
     __tablename__ = "security_events"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     event_category: Mapped[str] = mapped_column(
         String(50), nullable=False, index=True
     )  # CONTENT_MONITORING | RUNTIME_ACTION_PROTECTION | THREAT_ALERT | AGENT_LIFECYCLE | CONNECTOR_SYNC

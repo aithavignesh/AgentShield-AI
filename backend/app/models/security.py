@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Boolean, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, TimestampMixin, generate_uuid
@@ -14,6 +14,9 @@ class ProvenanceRecord(Base, TimestampMixin):
     __tablename__ = "provenance_records"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     session_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("agent_sessions.id"), nullable=True, index=True
     )
@@ -45,12 +48,15 @@ class SecurityPolicy(Base, TimestampMixin):
     """Configurable security policy rules enforced deterministically by the gateway."""
 
     __tablename__ = "security_policies"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "name", name="uq_policy_org_name"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     organization_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("organizations.id"), nullable=True, index=True
     )
-    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
@@ -81,6 +87,9 @@ class SecurityAssessment(Base, TimestampMixin):
     __tablename__ = "security_assessments"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     tool_call_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("tool_calls.id"), unique=True, nullable=False, index=True
     )

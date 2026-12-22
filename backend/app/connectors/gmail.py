@@ -26,7 +26,11 @@ class GmailConnector(BaseConnector):
     def is_configured(self, db: Session, user: User) -> bool:
         conn = (
             db.query(self._conn_model())
-            .filter_by(user_id=user.id, provider=self.provider)
+            .filter_by(
+                user_id=user.id,
+                organization_id=user.active_organization_id,
+                provider=self.provider,
+            )
             .first()
         )
         return bool(conn and conn.status == "CONNECTED" and GoogleOAuthService.get_access_token(conn))
@@ -189,6 +193,7 @@ class GmailConnector(BaseConnector):
                 event_type="GMAIL_MESSAGE_SCANNED",
                 severity="HIGH" if inj["detected"] else "INFO",
                 source_type="GMAIL",
+                organization_id=user.active_organization_id,
                 decision="ALERT" if inj["detected"] else "CLEAN",
                 title=(
                     f"Malicious Instruction in Gmail: {subject[:60]}"
@@ -221,6 +226,7 @@ class GmailConnector(BaseConnector):
             AuditLog(
                 event_type="GMAIL_SYNC_COMPLETED",
                 actor_user_id=user.id,
+                organization_id=user.active_organization_id,
                 session_id=session_id,
                 decision="ALLOW",
                 risk_level="LOW",

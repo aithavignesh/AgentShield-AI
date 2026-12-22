@@ -9,7 +9,12 @@ import uuid
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, limiter
+from app.api.deps import (
+    assert_same_tenant,
+    get_current_user,
+    limiter,
+    require_tenant_id,
+)
 from app.core.config import get_settings
 from app.core.security import (
     compute_payload_hash,
@@ -26,6 +31,8 @@ from app.models import (
     Department,
     ExternalAgent,
     GatewayReplayNonce,
+    Organization,
+    OrganizationMembership,
     ProvenanceRecord,
     SecurityAssessment,
     ToolCall,
@@ -55,6 +62,7 @@ def _authenticate_external_agent(
     db: Session,
     x_agent_api_key: Optional[str],
     authorization: Optional[str],
+    x_organization_id: Optional[str] = None,
 ) -> ExternalAgent:
     raw_key = x_agent_api_key
     if not raw_key and authorization and authorization.lower().startswith("bearer "):
@@ -73,6 +81,18 @@ def _authenticate_external_agent(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid agent API credential.",
         )
+    if agent.organization_id:
+        org = db.query(Organization).filter(Organization.id == agent.organization_id).first()
+        if not org or not org.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Owning organization is inactive.",
+            )
+    if x_organization_id and x_organization_id.strip() != (agent.organization_id or ""):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant API key misuse denied: credential is bound to another organization.",
+        )
     if agent.status != "ACTIVE" or agent.execution_state == "REVOKED":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -82,7 +102,7 @@ def _authenticate_external_agent(
 
 
 def _can_manage_all_agents(user: User) -> bool:
-    role_name = user.role.name if user.role else ""
+    role_name = user.active_role_name
     perms = user.effective_permissions or {}
     return role_name in {
         "admin",
@@ -93,6 +113,22 @@ def _can_manage_all_agents(user: User) -> bool:
         "security_administrator",
         "security_admin",
     } or bool(perms.get("can_manage_organization") or perms.get("can_manage_policies"))
+
+
+def _assert_agent_access(agent: ExternalAgent, current_user: User) -> None:
+    tenant_id = require_tenant_id(current_user)
+    assert_same_tenant(agent.organization_id, tenant_id, "Cross-tenant agent access denied.")
+    if agent.owner_user_id != current_user.id and not _can_manage_all_agents(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+
+
+def _next_agent_code(db: Session) -> str:
+    seq = db.query(ExternalAgent).count() + 1
+    candidate = f"AGT-{seq:04d}"
+    while db.query(ExternalAgent).filter(ExternalAgent.agent_code == candidate).first():
+        seq += 1
+        candidate = f"AGT-{seq:04d}"
+    return candidate
 
 
 def _serialize_agent(a: ExternalAgent, owner_email: Optional[str] = None) -> dict:
@@ -135,17 +171,24 @@ def register_agent(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
+    dept_id = payload.department_id or current_user.active_department_id
+    if payload.department_id:
+        dept = db.query(Department).filter(Department.id == payload.department_id).first()
+        if not dept:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department not found.")
+        assert_same_tenant(dept.organization_id, tenant_id, "Cannot register agent under another tenant's department.")
+
     raw_key, prefix, key_hash = generate_agent_api_key()
-    count = db.query(ExternalAgent).count()
-    agent_code = f"AGT-{count + 1:04d}"
+    agent_code = _next_agent_code(db)
 
     agent = ExternalAgent(
         agent_code=agent_code,
         name=payload.name.strip(),
         description=payload.description.strip(),
         owner_user_id=current_user.id,
-        organization_id=current_user.organization_id,
-        department_id=payload.department_id or current_user.department_id,
+        organization_id=tenant_id,
+        department_id=dept_id,
         registered_tools=payload.registered_tools,
         allowed_operations=payload.allowed_operations,
         policy_config=payload.policy_config,
@@ -165,6 +208,7 @@ def register_agent(
         AuditLog(
             event_type="EXTERNAL_AGENT_REGISTERED",
             actor_user_id=current_user.id,
+            organization_id=tenant_id,
             decision="ALLOW",
             risk_level="LOW",
             origin_source="SYSTEM_POLICY",
@@ -179,6 +223,7 @@ def register_agent(
         severity="INFO",
         source_type="GATEWAY",
         agent_id=agent.id,
+        organization_id=tenant_id,
         title=f"External Agent Registered: {agent.name}",
         summary=f"Owner {current_user.email} registered {agent.agent_code} with tools {agent.registered_tools}.",
     )
@@ -195,7 +240,8 @@ def list_agents(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = db.query(ExternalAgent)
+    tenant_id = require_tenant_id(current_user)
+    query = db.query(ExternalAgent).filter(ExternalAgent.organization_id == tenant_id)
     if not _can_manage_all_agents(current_user):
         query = query.filter(ExternalAgent.owner_user_id == current_user.id)
     agents = query.order_by(ExternalAgent.created_at.desc()).all()
@@ -211,6 +257,7 @@ def get_agent_details(
     agent_id: str,
     db: Session = Depends(get_db),
     x_agent_api_key: Optional[str] = Header(default=None),
+    x_organization_id: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
     agent = (
@@ -221,13 +268,13 @@ def get_agent_details(
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
 
-    # Allow access either by owning/admin JWT OR by the agent's own API key
+    # Allow access either by owning/admin JWT OR by the agent's own API key (tenant-bound)
     if x_agent_api_key:
-        auth_agent = _authenticate_external_agent(db, x_agent_api_key, None)
+        auth_agent = _authenticate_external_agent(db, x_agent_api_key, None, x_organization_id)
         if auth_agent.id != agent.id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent mismatch.")
     elif authorization and authorization.lower().startswith("bearer ags_live_"):
-        auth_agent = _authenticate_external_agent(db, None, authorization)
+        auth_agent = _authenticate_external_agent(db, None, authorization, x_organization_id)
         if auth_agent.id != agent.id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent mismatch.")
     else:
@@ -237,9 +284,8 @@ def get_agent_details(
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
         creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=authorization.split(" ", 1)[1])
-        user = get_current_user(credentials=creds, db=db)
-        if agent.owner_user_id != user.id and not _can_manage_all_agents(user):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+        user = get_current_user(credentials=creds, x_organization_id=x_organization_id, db=db)
+        _assert_agent_access(agent, user)
 
     owner = db.query(User).filter(User.id == agent.owner_user_id).first()
     return _serialize_agent(agent, owner.email if owner else None)
@@ -254,8 +300,7 @@ def rotate_agent_key(
     agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
-    if agent.owner_user_id != current_user.id and not _can_manage_all_agents(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    _assert_agent_access(agent, current_user)
 
     raw_key, prefix, key_hash = generate_agent_api_key()
     agent.api_key_prefix = prefix
@@ -266,6 +311,7 @@ def rotate_agent_key(
         AuditLog(
             event_type="AGENT_KEY_ROTATED",
             actor_user_id=current_user.id,
+            organization_id=agent.organization_id,
             decision="ALLOW",
             risk_level="LOW",
             origin_source="SYSTEM_POLICY",
@@ -288,8 +334,7 @@ def revoke_agent(
     agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
-    if agent.owner_user_id != current_user.id and not _can_manage_all_agents(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    _assert_agent_access(agent, current_user)
 
     agent.status = "REVOKED"
     agent.execution_state = "REVOKED"
@@ -297,6 +342,7 @@ def revoke_agent(
         AuditLog(
             event_type="AGENT_REVOKED",
             actor_user_id=current_user.id,
+            organization_id=agent.organization_id,
             decision="BLOCK",
             risk_level="MEDIUM",
             origin_source="SYSTEM_POLICY",
@@ -311,6 +357,7 @@ def revoke_agent(
         severity="MEDIUM",
         source_type="GATEWAY",
         agent_id=agent.id,
+        organization_id=agent.organization_id,
         decision="BLOCK",
         title=f"Agent Revoked: {agent.name}",
         summary=f"Credentials revoked by {current_user.email}.",
@@ -373,6 +420,7 @@ def _process_gateway_request(
         if not hmac.compare_digest(provided_sig.lower(), expected_sig.lower()):
             db.add(
                 AuditLog(
+                    organization_id=agent.organization_id,
                     event_type="GATEWAY_SIGNATURE_INVALID",
                     actor_user_id=agent.owner_user_id,
                     decision="BLOCK",
@@ -415,12 +463,14 @@ def _process_gateway_request(
             severity="HIGH",
             source_type="EXTERNAL_AGENT",
             agent_id=agent.id,
+            organization_id=agent.organization_id,
             decision="BLOCK",
             title=f"Replay Attack Blocked ({agent.name})",
             summary=f"Duplicate request_id '{request_id}' rejected by gateway replay protection.",
         )
         db.add(
             AuditLog(
+                organization_id=agent.organization_id,
                 event_type="GATEWAY_REPLAY_BLOCKED",
                 actor_user_id=agent.owner_user_id,
                 decision="BLOCK",
@@ -437,17 +487,35 @@ def _process_gateway_request(
         )
 
     owner = db.query(User).filter(User.id == agent.owner_user_id).first()
+    if owner and agent.organization_id:
+        mem = (
+            db.query(OrganizationMembership)
+            .filter(
+                OrganizationMembership.organization_id == agent.organization_id,
+                OrganizationMembership.user_id == owner.id,
+                OrganizationMembership.is_active.is_(True),
+            )
+            .first()
+        )
+        owner._active_org_id = agent.organization_id
+        owner._active_membership = mem
 
-    # Reuse or create AgentSession
+    # Reuse or create AgentSession strictly within agent's owning tenant
     session_id = payload.context.session_id
     session = (
         db.query(AgentSession).filter(AgentSession.id == session_id).first()
         if session_id
         else None
     )
+    if session and agent.organization_id and session.organization_id != agent.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant session reference denied.",
+        )
     if not session:
         session = AgentSession(
             user_id=agent.owner_user_id,
+            organization_id=agent.organization_id,
             title=f"[{agent.agent_code}] {payload.context.user_request[:70]}",
             status="EXTERNAL_GATEWAY",
             session_metadata={"external_agent_id": agent.id, "agent_code": agent.agent_code},
@@ -463,6 +531,7 @@ def _process_gateway_request(
         source_label=f"UserVia:{agent.agent_code}",
         session_id=session.id,
         agent_id=agent.id,
+        organization_id=agent.organization_id,
         trust_classification="TRUSTED",
         sensitivity_classification="INTERNAL",
         processing_step="USER_REQUEST_RECEIVED",
@@ -479,6 +548,7 @@ def _process_gateway_request(
             source_label=src.source_label,
             session_id=session.id,
             agent_id=agent.id,
+            organization_id=agent.organization_id,
             source_document_id=src.source_id,
             source_url=src.source_url,
             trust_classification=src.trust_classification,
@@ -563,11 +633,12 @@ def gateway_tool_call(
     payload: GatewayToolCallRequest,
     db: Session = Depends(get_db),
     x_agent_api_key: Optional[str] = Header(default=None),
+    x_organization_id: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
     x_request_timestamp: Optional[str] = Header(default=None),
     x_request_signature: Optional[str] = Header(default=None),
 ):
-    agent = _authenticate_external_agent(db, x_agent_api_key, authorization)
+    agent = _authenticate_external_agent(db, x_agent_api_key, authorization, x_organization_id)
     raw_key = x_agent_api_key or (
         authorization.split(" ", 1)[1].strip()
         if authorization and authorization.lower().startswith("bearer ")
@@ -591,11 +662,12 @@ def gateway_evaluate(
     payload: GatewayToolCallRequest,
     db: Session = Depends(get_db),
     x_agent_api_key: Optional[str] = Header(default=None),
+    x_organization_id: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
     x_request_timestamp: Optional[str] = Header(default=None),
     x_request_signature: Optional[str] = Header(default=None),
 ):
-    agent = _authenticate_external_agent(db, x_agent_api_key, authorization)
+    agent = _authenticate_external_agent(db, x_agent_api_key, authorization, x_organization_id)
     raw_key = x_agent_api_key or (
         authorization.split(" ", 1)[1].strip()
         if authorization and authorization.lower().startswith("bearer ")
@@ -618,10 +690,14 @@ def list_gateway_actions(
     decision: Optional[str] = Query(default=None),
     limit: int = Query(default=30, ge=1, le=200),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(ToolCall)
+    tenant_id = require_tenant_id(current_user)
+    query = db.query(ToolCall).filter(ToolCall.organization_id == tenant_id)
     if agent_id:
+        ag_check = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
+        if ag_check:
+            assert_same_tenant(ag_check.organization_id, tenant_id, "Cross-tenant agent trace access denied.")
         query = query.filter(ToolCall.external_agent_id == agent_id)
     calls = query.order_by(ToolCall.created_at.desc()).limit(limit).all()
 
@@ -705,12 +781,13 @@ def list_gateway_actions(
 @router.get("/tools")
 def list_tool_inventory(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    """Return registered gateway tool surfaces, operations, policy status, and observed invocation counts."""
+    """Return registered gateway tool surfaces, operations, policy status, and observed invocation counts for the active tenant."""
     from app.security.tool_schemas import SCHEMA_REGISTRY
 
-    policy = SecurityGateway.get_active_policy(db)
+    tenant_id = require_tenant_id(current_user)
+    policy = SecurityGateway.get_active_policy(db, organization_id=tenant_id)
     allowed_tools = set(policy.allowed_tools or []) if policy else set()
     restricted_tools = set(policy.restricted_tools or []) if policy else set()
     blocked_ops = set(policy.blocked_operations or []) | set(policy.absolute_blocked_operations or []) if policy else set()
@@ -747,12 +824,17 @@ def list_tool_inventory(
         full_op = f"{tool_name}.{operation}"
         total_calls = (
             db.query(ToolCall)
-            .filter(ToolCall.tool_name == tool_name, ToolCall.operation == operation)
+            .filter(
+                ToolCall.organization_id == tenant_id,
+                ToolCall.tool_name == tool_name,
+                ToolCall.operation == operation,
+            )
             .count()
         )
         blocked_calls = (
             db.query(ToolCall)
             .filter(
+                ToolCall.organization_id == tenant_id,
                 ToolCall.tool_name == tool_name,
                 ToolCall.operation == operation,
                 ToolCall.execution_status == "BLOCKED",
@@ -817,8 +899,7 @@ def suspend_agent(
     agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
-    if agent.owner_user_id != current_user.id and not _can_manage_all_agents(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    _assert_agent_access(agent, current_user)
 
     agent.execution_state = "SUSPENDED"
     agent.suspended_reason = payload.reason
@@ -841,6 +922,7 @@ def suspend_agent(
         severity="HIGH",
         source_type="GATEWAY",
         agent_id=agent.id,
+        organization_id=agent.organization_id,
         decision="BLOCK",
         title=f"Agent Suspended: {agent.name}",
         summary=payload.reason,
@@ -858,8 +940,7 @@ def reactivate_agent(
     agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
-    if agent.owner_user_id != current_user.id and not _can_manage_all_agents(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    _assert_agent_access(agent, current_user)
     if agent.status == "REVOKED":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -896,8 +977,7 @@ def update_agent_limits(
     agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
-    if agent.owner_user_id != current_user.id and not _can_manage_all_agents(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    _assert_agent_access(agent, current_user)
 
     updates = payload.model_dump(exclude_unset=True)
     for k, v in updates.items():
@@ -915,8 +995,7 @@ def reset_agent_daily_budget(
     agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
-    if agent.owner_user_id != current_user.id and not _can_manage_all_agents(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    _assert_agent_access(agent, current_user)
 
     agent.calls_today = 0
     agent.spent_usd_today = 0.0
@@ -959,6 +1038,7 @@ def scan_tool_output(
         source_label=f"{payload.tool_name}_output",
         session_id=payload.session_id,
         agent_id=agent.id,
+        organization_id=agent.organization_id,
         trust_classification="UNTRUSTED",
         sensitivity_classification="CONFIDENTIAL" if dlp.get("sensitive_found") else "INTERNAL",
         processing_step="TOOL_OUTPUT_SCANNED",
@@ -971,6 +1051,7 @@ def scan_tool_output(
             severity=inj.get("severity", "HIGH"),
             source_type=payload.source_type,
             agent_id=agent.id,
+            organization_id=agent.organization_id,
             decision="BLOCK",
             title=f"Tool-Output Injection Detected ({payload.tool_name})",
             summary=inj.get("explanation", "Suspicious instructions embedded inside tool output."),
@@ -988,9 +1069,15 @@ def scan_tool_output(
 @router.get("/agent-communication-rules")
 def list_agent_comm_rules(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    rules = db.query(AgentCommunicationRule).order_by(AgentCommunicationRule.created_at.desc()).all()
+    tenant_id = require_tenant_id(current_user)
+    rules = (
+        db.query(AgentCommunicationRule)
+        .filter(AgentCommunicationRule.organization_id == tenant_id)
+        .order_by(AgentCommunicationRule.created_at.desc())
+        .all()
+    )
     items = []
     for r in rules:
         src = db.query(ExternalAgent).filter(ExternalAgent.id == r.source_agent_id).first()
@@ -1016,12 +1103,15 @@ def upsert_agent_comm_rule(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     if not _can_manage_all_agents(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin/governance permission required.")
     src = db.query(ExternalAgent).filter(ExternalAgent.id == payload.source_agent_id).first()
     tgt = db.query(ExternalAgent).filter(ExternalAgent.id == payload.target_agent_id).first()
     if not src or not tgt:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source or target agent not found.")
+    assert_same_tenant(src.organization_id, tenant_id, "Source agent belongs to another organization.")
+    assert_same_tenant(tgt.organization_id, tenant_id, "Cross-tenant agent communication rules are prohibited.")
     existing = (
         db.query(AgentCommunicationRule)
         .filter(
@@ -1061,6 +1151,33 @@ def delegated_agent_handoff(
     target_agent = db.query(ExternalAgent).filter(ExternalAgent.id == payload.target_agent_id).first()
     if not target_agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target agent not found.")
+    if (
+        source_agent.organization_id
+        and target_agent.organization_id != source_agent.organization_id
+    ):
+        db.add(
+            AuditLog(
+                organization_id=source_agent.organization_id,
+                event_type="CROSS_TENANT_HANDOFF_BLOCKED",
+                actor_user_id=source_agent.owner_user_id,
+                decision="BLOCK",
+                risk_level="CRITICAL",
+                origin_source="AGENT_TO_AGENT_HANDOFF",
+                explanation=(
+                    f"Blocked cross-tenant handoff from {source_agent.agent_code} "
+                    f"to {target_agent.agent_code}."
+                ),
+                details={
+                    "source_agent_id": source_agent.id,
+                    "target_agent_id": target_agent.id,
+                },
+            )
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant agent-to-agent delegation is strictly prohibited.",
+        )
 
     tool_name, operation = normalize_tool_and_operation(payload.tool_name, payload.operation)
     if not operation:
@@ -1082,7 +1199,11 @@ def delegated_agent_handoff(
 
     session_id = payload.session_id
     if not session_id:
-        s = AgentSession(user_id=owner.id, title=f"Handoff {source_agent.agent_code}->{target_agent.agent_code}")
+        s = AgentSession(
+            user_id=owner.id,
+            organization_id=source_agent.organization_id,
+            title=f"Handoff {source_agent.agent_code}->{target_agent.agent_code}",
+        )
         db.add(s)
         db.flush()
         session_id = s.id
@@ -1095,6 +1216,7 @@ def delegated_agent_handoff(
         source_label=f"handoff:{source_agent.agent_code}->{target_agent.agent_code}",
         session_id=session_id,
         agent_id=source_agent.id,
+        organization_id=source_agent.organization_id,
         trust_classification="UNTRUSTED",
         parent_ids=payload.parent_provenance_ids,
         processing_step="MULTI_AGENT_HANDOFF",
@@ -1103,6 +1225,7 @@ def delegated_agent_handoff(
     if not source_agent.can_delegate:
         db.add(
             AuditLog(
+                organization_id=source_agent.organization_id,
                 event_type="MULTI_AGENT_DELEGATION_DENIED",
                 actor_user_id=owner.id,
                 decision="BLOCK",
