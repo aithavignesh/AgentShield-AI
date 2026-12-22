@@ -42,6 +42,9 @@ class AgentTask(Base, TimestampMixin):
     session_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("agent_sessions.id"), nullable=False, index=True
     )
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     user_prompt: Mapped[str] = mapped_column(Text, nullable=False)
     intent_profile: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     execution_plan: Mapped[list] = mapped_column(JSON, nullable=False, default=list)

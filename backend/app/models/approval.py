@@ -78,6 +78,9 @@ class ApprovalDecision(Base, TimestampMixin):
     __tablename__ = "approval_decisions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     approval_request_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("approval_requests.id"), unique=True, nullable=False, index=True
     )

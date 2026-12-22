@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.database.tenant_rls import system_rls_context
 from app.models import (
     Organization,
     OrganizationMembership,
@@ -209,41 +210,23 @@ def provision_organization(
 
 def list_user_organizations(db: Session, user: User) -> List[Dict[str, Any]]:
     """Return only active organizations where this user holds an active membership (never other tenants)."""
-    rows = (
-        db.query(OrganizationMembership, Organization, Role)
-        .join(Organization, Organization.id == OrganizationMembership.organization_id)
-        .join(Role, Role.id == OrganizationMembership.role_id)
-        .filter(
-            OrganizationMembership.user_id == user.id,
-            OrganizationMembership.is_active.is_(True),
-            Organization.is_active.is_(True),
+    with system_rls_context(db, reason="list_user_organizations"):
+        rows = (
+            db.query(OrganizationMembership, Organization, Role)
+            .join(Organization, Organization.id == OrganizationMembership.organization_id)
+            .join(Role, Role.id == OrganizationMembership.role_id)
+            .filter(
+                OrganizationMembership.user_id == user.id,
+                OrganizationMembership.is_active.is_(True),
+                Organization.is_active.is_(True),
+            )
+            .order_by(OrganizationMembership.is_default.desc(), Organization.name.asc())
+            .all()
         )
-        .order_by(OrganizationMembership.is_default.desc(), Organization.name.asc())
-        .all()
-    )
-    items = []
-    seen_org_ids = set()
-    for mem, org, role in rows:
-        seen_org_ids.add(org.id)
-        items.append(
-            {
-                "id": org.id,
-                "name": org.name,
-                "slug": org.slug,
-                "domain": org.domain,
-                "industry": org.industry,
-                "role": role.name,
-                "is_default": mem.is_default,
-                "is_current": org.id == user.active_organization_id,
-            }
-        )
-    if user.organization_id and user.organization_id not in seen_org_ids:
-        org = (
-            db.query(Organization)
-            .filter(Organization.id == user.organization_id, Organization.is_active.is_(True))
-            .first()
-        )
-        if org:
+        items = []
+        seen_org_ids = set()
+        for mem, org, role in rows:
+            seen_org_ids.add(org.id)
             items.append(
                 {
                     "id": org.id,
@@ -251,9 +234,28 @@ def list_user_organizations(db: Session, user: User) -> List[Dict[str, Any]]:
                     "slug": org.slug,
                     "domain": org.domain,
                     "industry": org.industry,
-                    "role": user.role.name if user.role else "viewer",
-                    "is_default": True,
+                    "role": role.name,
+                    "is_default": mem.is_default,
                     "is_current": org.id == user.active_organization_id,
                 }
             )
-    return items
+        if user.organization_id and user.organization_id not in seen_org_ids:
+            org = (
+                db.query(Organization)
+                .filter(Organization.id == user.organization_id, Organization.is_active.is_(True))
+                .first()
+            )
+            if org:
+                items.append(
+                    {
+                        "id": org.id,
+                        "name": org.name,
+                        "slug": org.slug,
+                        "domain": org.domain,
+                        "industry": org.industry,
+                        "role": user.role.name if user.role else "viewer",
+                        "is_default": True,
+                        "is_current": org.id == user.active_organization_id,
+                    }
+                )
+        return items

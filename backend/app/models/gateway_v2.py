@@ -35,6 +35,17 @@ class ExternalAgent(Base, TimestampMixin):
     policy_config: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     api_key_prefix: Mapped[str] = mapped_column(String(32), nullable=False)
     api_key_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    key_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    api_key_expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_rotated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    failed_auth_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_auth_failure_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, default="ACTIVE", index=True
     )  # ACTIVE | REVOKED | SUSPENDED
@@ -68,6 +79,9 @@ class GatewayReplayNonce(Base, TimestampMixin):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     agent_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("external_agents.id"), nullable=False, index=True
     )
@@ -130,3 +144,20 @@ class SecurityEvent(Base, TimestampMixin):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     metadata_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class RevokedAgentToken(Base, TimestampMixin):
+    """Explicit revocation registry for short-lived agent authentication tokens."""
+
+    __tablename__ = "revoked_agent_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    jti: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("external_agents.id"), nullable=False, index=True
+    )
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    reason: Mapped[str] = mapped_column(String(120), nullable=False, default="REVOKED")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

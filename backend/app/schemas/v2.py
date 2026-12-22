@@ -19,6 +19,21 @@ class AgentRegisterRequest(BaseModel):
     rate_limit_per_minute: int = Field(default=60, ge=1, le=2000)
     daily_tool_call_budget: int = Field(default=500, ge=1, le=100000)
     max_spending_usd: float = Field(default=1000.0, ge=0.0)
+    key_ttl_days: Optional[int] = Field(default=None, ge=1, le=365)
+
+
+class AgentKeyRotateRequest(BaseModel):
+    key_ttl_days: Optional[int] = Field(default=None, ge=1, le=365)
+
+
+class AgentTokenExchangeRequest(BaseModel):
+    ttl_seconds: int = Field(default=300, ge=30, le=900)
+    scopes: List[str] = Field(default_factory=list)
+
+
+class AgentTokenRevokeRequest(BaseModel):
+    token_jti: Optional[str] = Field(default=None, min_length=6, max_length=64)
+    reason: str = Field(default="Revoked by security administrator", max_length=120)
 
 
 class AgentSuspendRequest(BaseModel):

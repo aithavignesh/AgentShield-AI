@@ -56,6 +56,8 @@ export interface ClientOptions {
   timeoutMs?: number;
   raiseOnBlock?: boolean;
   signRequests?: boolean;
+  useShortLivedToken?: boolean;
+  tokenTtlSeconds?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -77,8 +79,12 @@ export class AgentShieldClient {
   private readonly timeoutMs: number;
   private readonly raiseOnBlock: boolean;
   private readonly signRequests: boolean;
+  private readonly useShortLivedToken: boolean;
+  private readonly tokenTtlSeconds: number;
   private readonly fetchImpl: typeof fetch;
   private cachedAgentId = "";
+  private shortLivedToken = "";
+  private shortLivedTokenExp = 0;
 
   constructor(options: ClientOptions) {
     if (!options.baseUrl?.trim()) {
@@ -93,18 +99,45 @@ export class AgentShieldClient {
     this.timeoutMs = options.timeoutMs ?? 15000;
     this.raiseOnBlock = Boolean(options.raiseOnBlock);
     this.signRequests = Boolean(options.signRequests);
+    this.useShortLivedToken = Boolean(options.useShortLivedToken);
+    this.tokenTtlSeconds = options.tokenTtlSeconds ?? 300;
     this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  async mintShortLivedToken(ttlSeconds?: number, scopes?: string[]): Promise<Record<string, unknown>> {
+    const ts = (Date.now() / 1000).toFixed(3);
+    const data = await this.request<Record<string, unknown>>(
+      "POST",
+      "/api/v2/gateway/token",
+      { ttl_seconds: ttlSeconds ?? this.tokenTtlSeconds, ...(scopes?.length ? { scopes } : {}) },
+      {
+        "X-Agent-API-Key": this.apiKey,
+        "X-Request-Timestamp": ts,
+        "Content-Type": "application/json",
+      }
+    );
+    if (typeof data.agent_token === "string") {
+      this.shortLivedToken = data.agent_token;
+      this.shortLivedTokenExp = Number(data.expires_at ?? 0);
+    }
+    return data;
   }
 
   private buildHeaders(reqHash?: string, requestId?: string): Record<string, string> {
     const ts = (Date.now() / 1000).toFixed(3);
+    const useToken = Boolean(
+      this.useShortLivedToken &&
+      this.shortLivedToken &&
+      this.shortLivedTokenExp - Math.floor(Date.now() / 1000) >= 15
+    );
+    const secretVal = useToken ? this.shortLivedToken : this.apiKey;
     const headers: Record<string, string> = {
-      "X-Agent-API-Key": this.apiKey,
+      [useToken ? "X-Agent-Token" : "X-Agent-API-Key"]: secretVal,
       "X-Request-Timestamp": ts,
       "Content-Type": "application/json",
     };
     if (this.signRequests && reqHash && requestId) {
-      const sig = createHmac("sha256", this.apiKey)
+      const sig = createHmac("sha256", secretVal)
         .update(`${ts}:${requestId}:${reqHash}`)
         .digest("hex");
       headers["X-Request-Signature"] = `sha256=${sig}`;
@@ -260,6 +293,13 @@ export class AgentShieldClient {
         })
       );
       reqHash = createHash("sha256").update(raw).digest("hex");
+    }
+
+    if (this.useShortLivedToken) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (!this.shortLivedToken || this.shortLivedTokenExp - nowSec < 15) {
+        await this.mintShortLivedToken();
+      }
     }
 
     const result = await this.request<GatewayDecisionResult>(

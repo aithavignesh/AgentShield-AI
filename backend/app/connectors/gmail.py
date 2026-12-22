@@ -175,6 +175,7 @@ class GmailConnector(BaseConnector):
             if not existing:
                 db.add(
                     EmailMessage(
+                        organization_id=conn.organization_id,
                         sender=sender[:255],
                         recipient=recipient[:255],
                         subject=subject[:255],

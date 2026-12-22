@@ -367,6 +367,7 @@ class ApprovalService:
         req.approval_history = history
 
         decision_row = ApprovalDecision(
+            organization_id=req.organization_id,
             approval_request_id=req.id,
             decided_by_user_id=reviewer.id,
             decision="APPROVED",
@@ -468,6 +469,7 @@ class ApprovalService:
             raise ApprovalError("Associated ToolCall record not found.")
 
         decision_row = ApprovalDecision(
+            organization_id=req.organization_id,
             approval_request_id=req.id,
             decided_by_user_id=reviewer.id,
             decision="REJECTED",

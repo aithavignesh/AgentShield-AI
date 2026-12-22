@@ -11,6 +11,7 @@ import json
 import time
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.approvals.notifications import NotificationDispatcher
@@ -20,6 +21,7 @@ from app.core.security import (
     redact_secrets,
     redact_sensitive_payload,
 )
+from app.database.tenant_rls import system_rls_context
 from app.models import (
     ApprovalRequest,
     AuditLog,
@@ -44,8 +46,15 @@ from app.tools.simulators import GatewayAuthorizationContext, ToolSimulatorRegis
 
 
 def _next_action_code(db: Session) -> str:
-    count = db.query(ToolCall).count()
-    return f"ACT-{count + 1:04d}"
+    with system_rls_context(db, reason="next_action_code"):
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(734912856)"))
+        seq = db.query(ToolCall).count() + 1
+        candidate = f"ACT-{seq:04d}"
+        while db.query(ToolCall).filter(ToolCall.action_code == candidate).first():
+            seq += 1
+            candidate = f"ACT-{seq:04d}"
+        return candidate
 
 
 class SecurityGateway:

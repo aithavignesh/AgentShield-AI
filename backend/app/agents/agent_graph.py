@@ -89,6 +89,7 @@ class AgentOrchestrator:
 
         task = AgentTask(
             session_id=session.id,
+            organization_id=session.organization_id,
             user_prompt=user_prompt,
             status="RUNNING",
         )

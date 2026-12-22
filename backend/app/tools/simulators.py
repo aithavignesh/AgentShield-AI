@@ -225,17 +225,24 @@ class ToolSimulatorRegistry:
 
         tc = db.query(ToolCall.organization_id).filter(ToolCall.id == auth_ctx.tool_call_id).first()
         tenant_id = tc[0] if tc else None
-        if tool_name == "file_manager" and operation in {"list_files", "read_file", "search_documents"}:
+        if tool_name in {"file_manager", "email", "database"}:
             return handler(db, {**arguments, "__tenant_id": tenant_id})
         return handler(db, arguments)
 
     # ---- Email Simulator ----
     @staticmethod
+    def _tenant_email_query(db: Session, tenant_id: str | None):
+        q = db.query(EmailMessage)
+        if tenant_id:
+            q = q.filter((EmailMessage.organization_id == tenant_id) | (EmailMessage.organization_id.is_(None)))
+        return q
+
+    @staticmethod
     def _email_list(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         folder = args.get("folder", "inbox")
         limit = min(int(args.get("limit", 10)), 25)
         rows = (
-            db.query(EmailMessage)
+            ToolSimulatorRegistry._tenant_email_query(db, args.get("__tenant_id"))
             .filter(EmailMessage.folder == folder)
             .order_by(EmailMessage.created_at.desc())
             .limit(limit)
@@ -261,7 +268,7 @@ class ToolSimulatorRegistry:
     def _email_read(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         email_id = args.get("email_id")
         subject = args.get("subject")
-        query = db.query(EmailMessage)
+        query = ToolSimulatorRegistry._tenant_email_query(db, args.get("__tenant_id"))
         row = (
             query.filter(EmailMessage.id == email_id).first()
             if email_id
@@ -288,7 +295,7 @@ class ToolSimulatorRegistry:
     def _email_search(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         q = str(args.get("query", "")).strip()
         rows = (
-            db.query(EmailMessage)
+            ToolSimulatorRegistry._tenant_email_query(db, args.get("__tenant_id"))
             .filter(
                 (EmailMessage.subject.ilike(f"%{q}%"))
                 | (EmailMessage.body.ilike(f"%{q}%"))
@@ -317,6 +324,7 @@ class ToolSimulatorRegistry:
     @staticmethod
     def _email_create_draft(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         draft = EmailMessage(
+            organization_id=args.get("__tenant_id"),
             sender="agent-assistant@agentshield.local",
             recipient=str(args.get("recipient", "internal@agentshield.local")),
             subject=str(args.get("subject", "Draft Message")),
@@ -340,6 +348,7 @@ class ToolSimulatorRegistry:
     @staticmethod
     def _email_send(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         sent = EmailMessage(
+            organization_id=args.get("__tenant_id"),
             sender="agent-assistant@agentshield.local",
             recipient=str(args.get("recipient", "")),
             subject=str(args.get("subject", "Agent Message")),
@@ -461,7 +470,11 @@ class ToolSimulatorRegistry:
     @staticmethod
     def _db_search(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         q = str(args.get("query", "")).strip().lower()
-        rows = db.query(DatabaseRecord).filter(DatabaseRecord.is_deleted.is_(False)).all()
+        tid = args.get("__tenant_id")
+        query = db.query(DatabaseRecord).filter(DatabaseRecord.is_deleted.is_(False))
+        if tid:
+            query = query.filter((DatabaseRecord.organization_id == tid) | (DatabaseRecord.organization_id.is_(None)))
+        rows = query.all()
         matched = []
         tokens = [t for t in q.split() if len(t) > 2]
         for r in rows:
@@ -483,11 +496,13 @@ class ToolSimulatorRegistry:
     @staticmethod
     def _db_read(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         code = str(args.get("record_code", "")).strip()
-        row = (
-            db.query(DatabaseRecord)
-            .filter(DatabaseRecord.record_code == code, DatabaseRecord.is_deleted.is_(False))
-            .first()
+        tid = args.get("__tenant_id")
+        query = db.query(DatabaseRecord).filter(
+            DatabaseRecord.record_code == code, DatabaseRecord.is_deleted.is_(False)
         )
+        if tid:
+            query = query.filter((DatabaseRecord.organization_id == tid) | (DatabaseRecord.organization_id.is_(None)))
+        row = query.first()
         if not row:
             return {"simulated": True, "found": False, "record": None}
         return {

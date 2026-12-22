@@ -1,8 +1,9 @@
-"""User and Role ORM models."""
+"""User, Role, UserSession, and PasswordResetToken ORM models."""
 
+from datetime import datetime
 from typing import List, Optional
 
-from sqlalchemy import Boolean, ForeignKey, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, TimestampMixin, generate_uuid
@@ -47,6 +48,10 @@ class User(Base, TimestampMixin):
     )
     job_title: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     user_permissions: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_failed_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     role: Mapped["Role"] = relationship("Role", back_populates="users")
     agent_sessions: Mapped[List["AgentSession"]] = relationship(
@@ -93,3 +98,42 @@ class User(Base, TimestampMixin):
         overrides = self.user_permissions or {}
         base.update(overrides)
         return base
+
+
+class UserSession(Base, TimestampMixin):
+    """Server-side tracked user session with rotating refresh tokens and revocation support."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    refresh_token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    token_family_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    session_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reauth_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_reason: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+
+
+class PasswordResetToken(Base, TimestampMixin):
+    """Single-use, time-limited, hashed password recovery token."""
+
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -52,6 +52,9 @@ class IncidentNote(Base, TimestampMixin):
     __tablename__ = "incident_notes"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     incident_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("security_incidents.id", ondelete="CASCADE"), nullable=False, index=True
     )

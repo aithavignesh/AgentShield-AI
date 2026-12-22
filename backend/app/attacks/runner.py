@@ -39,6 +39,7 @@ class AttackLabRunner:
 
         task = AgentTask(
             session_id=session.id,
+            organization_id=tenant_id,
             user_prompt=scenario.user_prompt,
             intent_profile=intent_profile,
             execution_plan=[

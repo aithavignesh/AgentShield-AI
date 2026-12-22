@@ -27,6 +27,7 @@ from app.api.deps import limiter
 from app.core.config import get_settings
 from app.database.session import SessionLocal, engine
 from app.database.seed import seed_all
+from app.database.tenant_rls import system_rls_context
 from app.models import Base
 
 settings = get_settings()
@@ -40,7 +41,8 @@ async def lifespan(_app: FastAPI):
     if settings.APP_ENV.lower() != "production" or settings.ALLOW_DEMO_SEED_IN_PRODUCTION:
         db = SessionLocal()
         try:
-            seed_all(db)
+            with system_rls_context(db, reason="startup_seed"):
+                seed_all(db)
         finally:
             db.close()
     yield
@@ -91,9 +93,12 @@ app.add_middleware(
         "Accept",
         "Origin",
         "X-Requested-With",
+        "X-Organization-ID",
         "X-Agent-API-Key",
+        "X-Agent-Token",
         "X-Request-Timestamp",
         "X-Request-Signature",
+        "X-Reauth-Password",
     ],
     expose_headers=["Content-Disposition"],
     max_age=600,

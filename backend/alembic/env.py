@@ -12,6 +12,7 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
+get_settings.cache_clear()
 settings = get_settings()
 config.set_main_option("sqlalchemy.url", settings.normalized_database_url)
 

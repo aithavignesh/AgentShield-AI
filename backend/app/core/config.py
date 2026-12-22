@@ -60,6 +60,16 @@ class Settings(BaseSettings):
     DEFAULT_AGENT_RATE_LIMIT_PER_MIN: int = 60
     DEFAULT_AGENT_DAILY_BUDGET: int = 500
     DEFAULT_AGENT_SPEND_LIMIT_USD: float = 100.0
+    DEFAULT_AGENT_KEY_TTL_DAYS: int = 90
+    AGENT_TOKEN_TTL_SECONDS: int = 300
+    MAX_AGENT_AUTH_FAILURES: int = 10
+
+    # User Session & Identity Hardening
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    MAX_FAILED_LOGIN_ATTEMPTS: int = 5
+    LOGIN_LOCKOUT_MINUTES: int = 15
+    REAUTH_MAX_AGE_SECONDS: int = 900
+    PASSWORD_RESET_TTL_MINUTES: int = 15
 
     # Notification & Real-World Connector Credentials (Optional)
     INTEGRATION_ENCRYPTION_KEY: str = ""
@@ -91,11 +101,13 @@ class Settings(BaseSettings):
 
     @property
     def normalized_database_url(self) -> str:
+        import importlib.util
+
         url = self.DATABASE_URL.strip()
-        if url.startswith("postgres://"):
-            return "postgresql+psycopg://" + url[len("postgres://"):]
-        if url.startswith("postgresql://"):
-            return "postgresql+psycopg://" + url[len("postgresql://"):]
+        if url.startswith("postgres://") or url.startswith("postgresql://"):
+            prefix = "postgres://" if url.startswith("postgres://") else "postgresql://"
+            driver = "psycopg" if importlib.util.find_spec("psycopg") else "psycopg2"
+            return f"postgresql+{driver}://" + url[len(prefix):]
         return url
 
     @property

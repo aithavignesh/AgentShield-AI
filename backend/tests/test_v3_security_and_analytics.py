@@ -214,12 +214,14 @@ def test_gateway_hmac_request_signature_and_lan_cors_regex(client):
 
 
 def test_render_postgres_url_scheme_normalization():
+    import importlib.util
     from app.core.config import Settings
 
+    expected_driver = "psycopg" if importlib.util.find_spec("psycopg") else "psycopg2"
     s1 = Settings(DATABASE_URL="postgres://u:p@host:5432/db")
     s2 = Settings(DATABASE_URL="postgresql://u:p@host:5432/db")
     s3 = Settings(DATABASE_URL="postgresql+psycopg://u:p@host:5432/db")
-    assert s1.normalized_database_url == "postgresql+psycopg://u:p@host:5432/db"
-    assert s2.normalized_database_url == "postgresql+psycopg://u:p@host:5432/db"
+    assert s1.normalized_database_url == f"postgresql+{expected_driver}://u:p@host:5432/db"
+    assert s2.normalized_database_url == f"postgresql+{expected_driver}://u:p@host:5432/db"
     assert s3.normalized_database_url == "postgresql+psycopg://u:p@host:5432/db"
     assert s1.is_sqlite is False

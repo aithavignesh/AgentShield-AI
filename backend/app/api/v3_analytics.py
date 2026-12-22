@@ -11,10 +11,12 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.deps import assert_same_tenant, get_current_user, require_tenant_id
 from app.database.session import get_db
+from app.database.tenant_rls import system_rls_context
 from app.models import (
     AgentSession,
     ApprovalRequest,
@@ -586,11 +588,14 @@ def _sync_incidents_from_events(db: Session, tenant_id: str) -> List[SecurityInc
             inc.timeline_json = timeline
             inc.last_seen_at = last_seen
         else:
-            count_base += 1
-            code = f"INC-{count_base:04d}"
-            while db.query(SecurityIncident).filter(SecurityIncident.incident_code == code).first():
-                count_base += 1
+            with system_rls_context(db, reason="next_incident_code"):
+                if db.bind is not None and db.bind.dialect.name == "postgresql":
+                    db.execute(text("SELECT pg_advisory_xact_lock(734912857)"))
+                count_base = max(count_base, db.query(SecurityIncident).count()) + 1
                 code = f"INC-{count_base:04d}"
+                while db.query(SecurityIncident).filter(SecurityIncident.incident_code == code).first():
+                    count_base += 1
+                    code = f"INC-{count_base:04d}"
             inc = SecurityIncident(
                 organization_id=tenant_id,
                 incident_code=code,
@@ -726,6 +731,7 @@ def add_incident_note(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found.")
     assert_same_tenant(inc.organization_id, tenant_id, "Cross-tenant incident access denied.")
     note = IncidentNote(
+        organization_id=tenant_id,
         incident_id=inc.id,
         author_user_id=current_user.id,
         author_email=current_user.email,

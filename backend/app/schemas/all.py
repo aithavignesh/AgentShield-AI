@@ -60,7 +60,27 @@ class UserResponse(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    refresh_token: Optional[str] = None
+    session_id: Optional[str] = None
+    expires_in: Optional[int] = None
     user: UserResponse
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(min_length=16, max_length=256)
+
+
+class ReauthRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class PasswordResetRequestSchema(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+
+
+class PasswordResetConfirmSchema(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 # ---- Agent ----

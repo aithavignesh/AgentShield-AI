@@ -9,6 +9,7 @@ from app.models.gateway_v2 import (
     ExternalAgent,
     GatewayReplayNonce,
     IntegrationConnection,
+    RevokedAgentToken,
     SecurityEvent,
 )
 from app.models.organization import (
@@ -21,7 +22,7 @@ from app.models.organization import (
     Team,
 )
 from app.models.security import ProvenanceRecord, SecurityAssessment, SecurityPolicy
-from app.models.user import Role, User
+from app.models.user import PasswordResetToken, Role, User, UserSession
 from app.models.v3 import IncidentNote, NotificationPreference, SecurityIncident
 from app.models.workspace_data import DatabaseRecord, Document, EmailMessage
 
@@ -36,6 +37,8 @@ __all__ = [
     "OutboxNotification",
     "Role",
     "User",
+    "UserSession",
+    "PasswordResetToken",
     "Document",
     "EmailMessage",
     "DatabaseRecord",
@@ -54,6 +57,7 @@ __all__ = [
     "ExternalAgent",
     "GatewayReplayNonce",
     "IntegrationConnection",
+    "RevokedAgentToken",
     "SecurityEvent",
     "SecurityIncident",
     "IncidentNote",

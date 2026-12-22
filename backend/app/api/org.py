@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.auth import _to_user_response
+from app.api.auth import _issue_user_session_tokens, _to_user_response
 from app.api.deps import (
     assert_same_tenant,
     get_current_user,
@@ -18,6 +18,7 @@ from app.api.deps import (
 )
 from app.core.security import create_access_token, hash_api_key, hash_password
 from app.database.session import get_db
+from app.database.tenant_rls import set_session_tenant_context, system_rls_context
 from app.models import (
     AuditLog,
     Department,
@@ -28,6 +29,7 @@ from app.models import (
     Role,
     Team,
     User,
+    UserSession,
 )
 from app.services.tenant import (
     ensure_membership,
@@ -156,33 +158,44 @@ def create_organization(
             detail=f"Organization '{clean_name}' already exists.",
         )
 
-    org, _membership, policy = provision_organization(
-        db,
-        name=clean_name,
-        domain=payload.domain,
-        industry=payload.industry,
-        owner=current_user,
-    )
-    db.add(
-        AuditLog(
-            event_type="ORGANIZATION_CREATED",
-            actor_user_id=current_user.id,
-            organization_id=org.id,
-            decision="ALLOW",
-            risk_level="LOW",
-            origin_source="USER_INPUT",
-            explanation=f"Created and onboarded isolated organization '{org.name}'.",
-            details={"organization_id": org.id, "slug": org.slug, "policy_id": policy.id},
+    with system_rls_context(db, reason="org_provision"):
+        org, _membership, policy = provision_organization(
+            db,
+            name=clean_name,
+            domain=payload.domain,
+            industry=payload.industry,
+            owner=current_user,
         )
-    )
-    db.commit()
-    db.refresh(org)
+        set_session_tenant_context(db, org.id, bypass=False)
+        active_sess: Optional[UserSession] = getattr(current_user, "_active_session", None)
+        if active_sess is not None:
+            active_sess.organization_id = org.id
+        db.add(
+            AuditLog(
+                event_type="ORGANIZATION_CREATED",
+                actor_user_id=current_user.id,
+                organization_id=org.id,
+                decision="ALLOW",
+                risk_level="LOW",
+                origin_source="USER_INPUT",
+                explanation=f"Created and onboarded isolated organization '{org.name}'.",
+                details={"organization_id": org.id, "slug": org.slug, "policy_id": policy.id},
+            )
+        )
+        db.commit()
+        db.refresh(org)
 
-    resolve_tenant_context(db, current_user, jwt_org_id=org.id)
+    with system_rls_context(db, reason="org_provision_context"):
+        resolve_tenant_context(db, current_user, jwt_org_id=org.id)
+    set_session_tenant_context(db, org.id, bypass=False)
+    active_sess = getattr(current_user, "_active_session", None)
     new_token = create_access_token(
         current_user.id,
         current_user.active_role_name,
         organization_id=org.id,
+        session_id=active_sess.id if active_sess else None,
+        token_version=int(getattr(current_user, "token_version", 1) or 1),
+        reauth_at=active_sess.reauth_at if active_sess else None,
     )
     return {
         "organization": {
@@ -214,15 +227,16 @@ def switch_organization(
     if not org:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found.")
 
-    membership = (
-        db.query(OrganizationMembership)
-        .filter(
-            OrganizationMembership.organization_id == org.id,
-            OrganizationMembership.user_id == current_user.id,
-            OrganizationMembership.is_active.is_(True),
+    with system_rls_context(db, reason="org_switch_membership_check"):
+        membership = (
+            db.query(OrganizationMembership)
+            .filter(
+                OrganizationMembership.organization_id == org.id,
+                OrganizationMembership.user_id == current_user.id,
+                OrganizationMembership.is_active.is_(True),
+            )
+            .first()
         )
-        .first()
-    )
     if not membership and current_user.organization_id != org.id:
         db.add(
             AuditLog(
@@ -242,11 +256,19 @@ def switch_organization(
             detail="Cross-tenant access denied: you are not an active member of this organization.",
         )
 
-    resolve_tenant_context(db, current_user, jwt_org_id=org.id)
+    with system_rls_context(db, reason="org_switch_resolve"):
+        resolve_tenant_context(db, current_user, jwt_org_id=org.id)
+    set_session_tenant_context(db, org.id, bypass=False)
+    active_sess: Optional[UserSession] = getattr(current_user, "_active_session", None)
+    if active_sess is not None:
+        active_sess.organization_id = org.id
     new_token = create_access_token(
         current_user.id,
         current_user.active_role_name,
         organization_id=org.id,
+        session_id=active_sess.id if active_sess else None,
+        token_version=int(getattr(current_user, "token_version", 1) or 1),
+        reauth_at=active_sess.reauth_at if active_sess else None,
     )
     db.add(
         AuditLog(
@@ -632,77 +654,83 @@ def accept_employee_invitation(
     db: Session = Depends(get_db),
 ):
     token_hash = hash_api_key(payload.invite_token.strip())
-    inv = (
-        db.query(EmployeeInvitation)
-        .filter(EmployeeInvitation.invite_token_hash == token_hash)
-        .first()
-    )
-    if not inv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid invitation token.")
-    if inv.status != "PENDING":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invitation is already '{inv.status}'.",
+    with system_rls_context(db, reason="accept_employee_invitation"):
+        inv = (
+            db.query(EmployeeInvitation)
+            .filter(EmployeeInvitation.invite_token_hash == token_hash)
+            .first()
         )
-    exp = inv.expires_at if inv.expires_at.tzinfo else inv.expires_at.replace(tzinfo=timezone.utc)
-    if datetime.now(timezone.utc) > exp:
-        inv.status = "EXPIRED"
-        db.commit()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invitation has expired.")
-    if db.query(User).filter(User.email == inv.email).first():
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User already exists.")
+        if not inv:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid invitation token.")
+        if inv.status != "PENDING":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invitation is already '{inv.status}'.",
+            )
+        exp = inv.expires_at if inv.expires_at.tzinfo else inv.expires_at.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) > exp:
+            inv.status = "EXPIRED"
+            db.commit()
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invitation has expired.")
+        if db.query(User).filter(User.email == inv.email).first():
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User already exists.")
 
-    dept = db.query(Department).filter(Department.id == inv.department_id).first() if inv.department_id else None
-    role_obj = db.query(Role).filter(Role.id == inv.role_id).first()
-    user = User(
-        email=inv.email,
-        full_name=inv.full_name,
-        hashed_password=hash_password(payload.password),
-        role_id=inv.role_id,
-        organization_id=inv.organization_id,
-        department_id=inv.department_id,
-        team_id=inv.team_id,
-        department=dept.name if dept else None,
-        manager_id=inv.manager_user_id,
-        job_title=inv.job_title,
-        is_active=True,
-    )
-    inv.status = "ACCEPTED"
-    db.add(user)
-    db.flush()
-    ensure_membership(
-        db,
-        organization_id=inv.organization_id,
-        user=user,
-        role_id=inv.role_id,
-        department_id=inv.department_id,
-        team_id=inv.team_id,
-        manager_id=inv.manager_user_id,
-        job_title=inv.job_title,
-        is_active=True,
-        is_default=True,
-    )
-    db.add(
-        AuditLog(
-            event_type="INVITATION_ACCEPTED",
-            actor_user_id=user.id,
+        dept = db.query(Department).filter(Department.id == inv.department_id).first() if inv.department_id else None
+        role_obj = db.query(Role).filter(Role.id == inv.role_id).first()
+        user = User(
+            email=inv.email,
+            full_name=inv.full_name,
+            hashed_password=hash_password(payload.password),
+            role_id=inv.role_id,
             organization_id=inv.organization_id,
-            decision="ALLOW",
-            risk_level="LOW",
-            origin_source="USER_INPUT",
-            explanation=f"Employee {user.email} accepted invitation.",
-            details={"invitation_id": inv.id},
+            department_id=inv.department_id,
+            team_id=inv.team_id,
+            department=dept.name if dept else None,
+            manager_id=inv.manager_user_id,
+            job_title=inv.job_title,
+            is_active=True,
+            token_version=1,
         )
-    )
-    db.commit()
-    db.refresh(user)
-    access_token = create_access_token(
-        user.id,
-        role_obj.name if role_obj else "employee",
-        organization_id=inv.organization_id,
-    )
+        inv.status = "ACCEPTED"
+        db.add(user)
+        db.flush()
+        membership = ensure_membership(
+            db,
+            organization_id=inv.organization_id,
+            user=user,
+            role_id=inv.role_id,
+            department_id=inv.department_id,
+            team_id=inv.team_id,
+            manager_id=inv.manager_user_id,
+            job_title=inv.job_title,
+            is_active=True,
+            is_default=True,
+        )
+        user._active_org_id = inv.organization_id
+        user._active_membership = membership
+        access_token, refresh_token, _sess = _issue_user_session_tokens(
+            db,
+            user,
+            active_org_id=inv.organization_id,
+            reauth_at=datetime.now(timezone.utc),
+        )
+        db.add(
+            AuditLog(
+                event_type="INVITATION_ACCEPTED",
+                actor_user_id=user.id,
+                organization_id=inv.organization_id,
+                decision="ALLOW",
+                risk_level="LOW",
+                origin_source="USER_INPUT",
+                explanation=f"Employee {user.email} accepted invitation.",
+                details={"invitation_id": inv.id},
+            )
+        )
+        db.commit()
+        db.refresh(user)
     return {
         "access_token": access_token,
+        "refresh_token": refresh_token,
         "user": {
             "id": user.id,
             "email": user.email,
@@ -788,6 +816,10 @@ def update_employee(
             )
 
     updates = payload.model_dump(exclude_unset=True)
+    prev_role_id = mem.role_id if mem else emp.role_id
+    prev_active = bool(emp.is_active and (mem.is_active if mem else True))
+    prev_perms = dict((mem.user_permissions if mem else emp.user_permissions) or {})
+
     if "department_id" in updates and updates["department_id"]:
         dept = db.query(Department).filter(Department.id == updates["department_id"]).first()
         if dept and emp.organization_id == tenant_id:
@@ -800,6 +832,50 @@ def update_employee(
         for k, v in updates.items():
             setattr(emp, k, v)
 
+    role_changed = "role_id" in updates and updates["role_id"] != prev_role_id
+    deactivated = "is_active" in updates and updates["is_active"] is False and prev_active
+    perms_changed = "user_permissions" in updates and (updates["user_permissions"] or {}) != prev_perms
+    invalidated_sessions = 0
+    if role_changed or deactivated or perms_changed:
+        now = datetime.now(timezone.utc)
+        emp.token_version = int(getattr(emp, "token_version", 1) or 1) + 1
+        session_q = db.query(UserSession).filter(
+            UserSession.user_id == emp.id,
+            UserSession.is_revoked.is_(False),
+        )
+        if not deactivated:
+            session_q = session_q.filter(UserSession.organization_id == tenant_id)
+        for sess_row in session_q.all():
+            sess_row.is_revoked = True
+            sess_row.revoked_at = now
+            sess_row.revoked_reason = (
+                "EMPLOYEE_DEACTIVATED" if deactivated else "ROLE_OR_PERMISSION_CHANGED"
+            )
+            invalidated_sessions += 1
+        db.add(
+            AuditLog(
+                event_type=(
+                    "SESSION_INVALIDATED_ON_DEACTIVATION"
+                    if deactivated
+                    else "SESSION_INVALIDATED_ON_ROLE_CHANGE"
+                ),
+                actor_user_id=current_user.id,
+                organization_id=tenant_id,
+                decision="ALLOW",
+                risk_level="MEDIUM",
+                origin_source="SYSTEM_POLICY",
+                explanation=(
+                    f"Invalidated {invalidated_sessions} active session(s) and bumped token_version "
+                    f"for {emp.email} after {'deactivation' if deactivated else 'role/permission update'}."
+                ),
+                details={
+                    "employee_id": emp.id,
+                    "invalidated_sessions": invalidated_sessions,
+                    "token_version": emp.token_version,
+                },
+            )
+        )
+
     db.add(
         AuditLog(
             event_type="EMPLOYEE_UPDATED",
@@ -809,7 +885,7 @@ def update_employee(
             risk_level="MEDIUM",
             origin_source="USER_INPUT",
             explanation=f"Updated governance assignment for {emp.email}.",
-            details={"employee_id": emp.id, "fields": list(updates.keys())},
+            details={"employee_id": emp.id, "fields": list(updates.keys()), "invalidated_sessions": invalidated_sessions},
         )
     )
     db.commit()

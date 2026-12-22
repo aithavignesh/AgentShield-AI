@@ -55,7 +55,7 @@ export default function ProfilePage() {
 
   const changePasswordMutation = useMutation({
     mutationFn: () =>
-      apiFetch<{ status: string; message: string }>("/api/auth/change-password", {
+      apiFetch<{ status: string; message: string; access_token?: string }>("/api/auth/change-password", {
         method: "POST",
         body: JSON.stringify({
           current_password: currentPassword,
@@ -63,6 +63,9 @@ export default function ProfilePage() {
         }),
       }),
     onSuccess: (res) => {
+      if (res.access_token && typeof window !== "undefined") {
+        localStorage.setItem("agentshield_token", res.access_token);
+      }
       setCurrentPassword("");
       setNewPassword("");
       setPwMsg({ ok: true, text: res.message });

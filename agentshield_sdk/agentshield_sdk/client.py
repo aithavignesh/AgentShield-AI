@@ -39,6 +39,8 @@ class AgentShieldClient:
         timeout_seconds: float = 15.0,
         raise_on_block: bool = False,
         sign_requests: bool = False,
+        use_short_lived_token: bool = False,
+        token_ttl_seconds: int = 300,
         agent_id: Optional[str] = None,
         transport: Optional[httpx.BaseTransport] = None,
     ) -> None:
@@ -52,7 +54,11 @@ class AgentShieldClient:
         self.timeout_seconds = timeout_seconds
         self.raise_on_block = raise_on_block
         self.sign_requests = sign_requests
+        self.use_short_lived_token = use_short_lived_token
+        self.token_ttl_seconds = token_ttl_seconds
         self.agent_id = agent_id
+        self._short_lived_token: Optional[str] = None
+        self._short_lived_token_exp: int = 0
         self._client = httpx.Client(
             base_url=self.base_url,
             timeout=self.timeout_seconds,
@@ -68,16 +74,47 @@ class AgentShieldClient:
     def __exit__(self, *_args) -> None:
         self.close()
 
-    def _headers(self, *, request_id: Optional[str] = None, payload_hash: Optional[str] = None) -> Dict[str, str]:
+    def mint_short_lived_token(
+        self,
+        *,
+        ttl_seconds: Optional[int] = None,
+        scopes: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Exchange the agent API key for a short-lived signed session token."""
         ts = str(datetime.now(timezone.utc).timestamp())
         headers = {
             "X-Agent-API-Key": self.api_key,
             "X-Request-Timestamp": ts,
             "Content-Type": "application/json",
         }
+        body: Dict[str, Any] = {"ttl_seconds": ttl_seconds or self.token_ttl_seconds}
+        if scopes:
+            body["scopes"] = scopes
+        data = self._request("POST", "/api/v2/gateway/token", json_body=body, extra_headers=headers)
+        self._short_lived_token = data.get("agent_token")
+        self._short_lived_token_exp = int(data.get("expires_at") or 0)
+        return data
+
+    def _active_auth_secret(self) -> tuple[str, str]:
+        if self.use_short_lived_token:
+            now_ts = int(datetime.now(timezone.utc).timestamp())
+            if not self._short_lived_token or (self._short_lived_token_exp - now_ts) < 15:
+                self.mint_short_lived_token()
+            if self._short_lived_token:
+                return "X-Agent-Token", self._short_lived_token
+        return "X-Agent-API-Key", self.api_key
+
+    def _headers(self, *, request_id: Optional[str] = None, payload_hash: Optional[str] = None) -> Dict[str, str]:
+        ts = str(datetime.now(timezone.utc).timestamp())
+        hdr_name, secret_val = self._active_auth_secret()
+        headers = {
+            hdr_name: secret_val,
+            "X-Request-Timestamp": ts,
+            "Content-Type": "application/json",
+        }
         if self.sign_requests and request_id and payload_hash:
             sig = hmac.new(
-                self.api_key.encode("utf-8"),
+                secret_val.encode("utf-8"),
                 f"{ts}:{request_id}:{payload_hash}".encode("utf-8"),
                 hashlib.sha256,
             ).hexdigest()

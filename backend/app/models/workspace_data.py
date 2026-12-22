@@ -44,6 +44,9 @@ class EmailMessage(Base, TimestampMixin):
     __tablename__ = "email_messages"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     sender: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     recipient: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     subject: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
@@ -66,6 +69,9 @@ class DatabaseRecord(Base, TimestampMixin):
     __tablename__ = "database_records"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     record_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     table_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)

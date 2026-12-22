@@ -6,22 +6,28 @@ import hmac
 from typing import Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
+import jwt
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
     assert_same_tenant,
     get_current_user,
     limiter,
+    require_recent_reauth,
     require_tenant_id,
 )
 from app.core.config import get_settings
 from app.core.security import (
     compute_payload_hash,
+    decode_agent_session_token,
     generate_agent_api_key,
     hash_api_key,
+    mint_agent_session_token,
 )
 from app.database.session import get_db
+from app.database.tenant_rls import set_session_tenant_context, system_rls_context
 from app.models import (
     AgentCommunicationRule,
     AgentSession,
@@ -34,6 +40,7 @@ from app.models import (
     Organization,
     OrganizationMembership,
     ProvenanceRecord,
+    RevokedAgentToken,
     SecurityAssessment,
     ToolCall,
     User,
@@ -43,9 +50,12 @@ from app.provenance.tracker import ProvenanceTracker
 from app.schemas.v2 import (
     AgentCommRuleCreateRequest,
     AgentHandoffRequest,
+    AgentKeyRotateRequest,
     AgentLimitsUpdateRequest,
     AgentRegisterRequest,
     AgentSuspendRequest,
+    AgentTokenExchangeRequest,
+    AgentTokenRevokeRequest,
     GatewayToolCallRequest,
     ToolOutputScanRequest,
 )
@@ -58,46 +68,209 @@ from app.security.tool_schemas import normalize_tool_and_operation
 router = APIRouter(prefix="/api/v2/gateway", tags=["Gateway v2"])
 
 
+def _record_failed_agent_auth(
+    db: Session,
+    *,
+    event_type: str,
+    reason: str,
+    agent: Optional[ExternalAgent] = None,
+    organization_id: Optional[str] = None,
+    details: Optional[dict] = None,
+) -> None:
+    """Persist failed agent authentication monitoring telemetry even before raising HTTP 401/403."""
+    now = datetime.now(timezone.utc)
+    target_org = (agent.organization_id if agent else None) or organization_id
+    with system_rls_context(db, reason="agent_auth_failure_audit"):
+        if agent is not None:
+            agent.failed_auth_count = int(agent.failed_auth_count or 0) + 1
+            agent.last_auth_failure_at = now
+        if target_org:
+            MonitoringService.emit(
+                db,
+                event_category="THREAT_ALERT",
+                event_type=event_type,
+                severity="HIGH",
+                source_type="GATEWAY",
+                agent_id=agent.id if agent else None,
+                organization_id=target_org,
+                decision="BLOCK",
+                title=f"Agent Auth Failure: {event_type}",
+                summary=reason,
+            )
+            db.add(
+                AuditLog(
+                    organization_id=target_org,
+                    event_type=event_type,
+                    actor_user_id=agent.owner_user_id if agent else None,
+                    decision="BLOCK",
+                    risk_level="HIGH",
+                    origin_source="SYSTEM_POLICY",
+                    explanation=reason,
+                    details=details or {},
+                )
+            )
+        db.commit()
+
+
 def _authenticate_external_agent(
     db: Session,
     x_agent_api_key: Optional[str],
     authorization: Optional[str],
     x_organization_id: Optional[str] = None,
+    x_agent_token: Optional[str] = None,
 ) -> ExternalAgent:
-    raw_key = x_agent_api_key
-    if not raw_key and authorization and authorization.lower().startswith("bearer "):
-        raw_key = authorization.split(" ", 1)[1].strip()
+    raw_token = (x_agent_token or "").strip() or None
+    raw_key = (x_agent_api_key or "").strip() or None
+    if not raw_key and not raw_token and authorization and authorization.lower().startswith("bearer "):
+        candidate = authorization.split(" ", 1)[1].strip()
+        if candidate.startswith("ags_live_") or candidate.count(".") != 2:
+            raw_key = candidate
+        else:
+            raw_token = candidate
 
-    if not raw_key:
+    if not raw_key and not raw_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing agent API key (provide X-Agent-API-Key or Bearer token).",
+            detail="Missing agent credential (provide X-Agent-API-Key, X-Agent-Token, or Bearer token).",
         )
 
-    key_hash = hash_api_key(raw_key)
-    agent = db.query(ExternalAgent).filter(ExternalAgent.api_key_hash == key_hash).first()
-    if not agent:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid agent API credential.",
-        )
-    if agent.organization_id:
-        org = db.query(Organization).filter(Organization.id == agent.organization_id).first()
-        if not org or not org.is_active:
+    now = datetime.now(timezone.utc)
+    agent: Optional[ExternalAgent] = None
+    secret_material: str = ""
+
+    with system_rls_context(db, reason="agent_credential_auth"):
+        if raw_token:
+            try:
+                tok_payload = decode_agent_session_token(raw_token)
+            except jwt.PyJWTError as exc:
+                _record_failed_agent_auth(
+                    db,
+                    event_type="AGENT_TOKEN_INVALID",
+                    reason=f"Rejected invalid/expired short-lived agent token: {exc}",
+                    organization_id=x_organization_id,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid or expired agent session token.",
+                ) from exc
+
+            agent_id = tok_payload.get("sub")
+            jti = tok_payload.get("jti", "")
+            tok_kv = int(tok_payload.get("kv", 0))
+            tok_org = tok_payload.get("org_id") or ""
+            agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
+            if not agent:
+                _record_failed_agent_auth(
+                    db,
+                    event_type="AGENT_TOKEN_UNKNOWN_AGENT",
+                    reason="Short-lived agent token references nonexistent agent.",
+                    organization_id=tok_org or x_organization_id,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid agent session token.",
+                )
+            revoked = db.query(RevokedAgentToken).filter(RevokedAgentToken.jti == jti).first()
+            if revoked or tok_kv != int(agent.key_version or 1):
+                _record_failed_agent_auth(
+                    db,
+                    agent=agent,
+                    event_type="AGENT_TOKEN_REVOKED",
+                    reason=f"Rejected revoked or rotated-key agent token (jti={jti}).",
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Agent session token has been revoked or superseded by key rotation.",
+                )
+            if tok_org != (agent.organization_id or ""):
+                _record_failed_agent_auth(
+                    db,
+                    agent=agent,
+                    event_type="CROSS_TENANT_KEY_MISUSE",
+                    reason="Agent token tenant binding mismatch.",
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Agent token organization binding mismatch.",
+                )
+            secret_material = raw_token
+        else:
+            key_hash = hash_api_key(raw_key)
+            agent = db.query(ExternalAgent).filter(ExternalAgent.api_key_hash == key_hash).first()
+            if not agent:
+                _record_failed_agent_auth(
+                    db,
+                    event_type="AGENT_AUTH_FAILED",
+                    reason="Invalid agent API credential presented to gateway.",
+                    organization_id=x_organization_id,
+                    details={"prefix": raw_key[:12] if raw_key else ""},
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid agent API credential.",
+                )
+            secret_material = raw_key
+
+        if agent.api_key_expires_at is not None:
+            exp_dt = (
+                agent.api_key_expires_at
+                if agent.api_key_expires_at.tzinfo
+                else agent.api_key_expires_at.replace(tzinfo=timezone.utc)
+            )
+            if now > exp_dt:
+                _record_failed_agent_auth(
+                    db,
+                    agent=agent,
+                    event_type="AGENT_CREDENTIAL_EXPIRED",
+                    reason=f"Agent {agent.agent_code} API credential expired at {exp_dt.isoformat()}.",
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Agent API credential has expired; rotate API key to renew access.",
+                )
+
+        if agent.organization_id:
+            org = db.query(Organization).filter(Organization.id == agent.organization_id).first()
+            if not org or not org.is_active:
+                _record_failed_agent_auth(
+                    db,
+                    agent=agent,
+                    event_type="AGENT_ORG_INACTIVE",
+                    reason=f"Owning organization for {agent.agent_code} is inactive.",
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Owning organization is inactive.",
+                )
+
+        if x_organization_id and x_organization_id.strip() != (agent.organization_id or ""):
+            _record_failed_agent_auth(
+                db,
+                agent=agent,
+                event_type="CROSS_TENANT_KEY_MISUSE",
+                reason=f"Cross-tenant X-Organization-ID '{x_organization_id}' mismatch for {agent.agent_code}.",
+                details={"spoofed_org_id": x_organization_id},
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Owning organization is inactive.",
+                detail="Cross-tenant API key misuse denied: credential is bound to another organization.",
             )
-    if x_organization_id and x_organization_id.strip() != (agent.organization_id or ""):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Cross-tenant API key misuse denied: credential is bound to another organization.",
-        )
-    if agent.status != "ACTIVE" or agent.execution_state == "REVOKED":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Agent credential is '{agent.status}' ({agent.execution_state}) and cannot access the gateway.",
-        )
+
+        if agent.status != "ACTIVE" or agent.execution_state == "REVOKED":
+            _record_failed_agent_auth(
+                db,
+                agent=agent,
+                event_type="AGENT_REVOKED_ACCESS_ATTEMPT",
+                reason=f"Blocked call using revoked/inactive credential for {agent.agent_code}.",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Agent credential is '{agent.status}' ({agent.execution_state}) and cannot access the gateway.",
+            )
+
+    # Lock database session RLS strictly to the agent's verified owning organization
+    set_session_tenant_context(db, agent.organization_id, bypass=False)
+    agent._auth_secret_material = secret_material
     return agent
 
 
@@ -123,12 +296,15 @@ def _assert_agent_access(agent: ExternalAgent, current_user: User) -> None:
 
 
 def _next_agent_code(db: Session) -> str:
-    seq = db.query(ExternalAgent).count() + 1
-    candidate = f"AGT-{seq:04d}"
-    while db.query(ExternalAgent).filter(ExternalAgent.agent_code == candidate).first():
-        seq += 1
+    with system_rls_context(db, reason="next_agent_code"):
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(734912855)"))
+        seq = db.query(ExternalAgent).count() + 1
         candidate = f"AGT-{seq:04d}"
-    return candidate
+        while db.query(ExternalAgent).filter(ExternalAgent.agent_code == candidate).first():
+            seq += 1
+            candidate = f"AGT-{seq:04d}"
+        return candidate
 
 
 def _serialize_agent(a: ExternalAgent, owner_email: Optional[str] = None) -> dict:
@@ -145,6 +321,10 @@ def _serialize_agent(a: ExternalAgent, owner_email: Optional[str] = None) -> dic
         "allowed_operations": a.allowed_operations,
         "policy_config": a.policy_config,
         "api_key_prefix": a.api_key_prefix,
+        "key_version": int(getattr(a, "key_version", 1) or 1),
+        "api_key_expires_at": a.api_key_expires_at.isoformat() if getattr(a, "api_key_expires_at", None) else None,
+        "last_rotated_at": a.last_rotated_at.isoformat() if getattr(a, "last_rotated_at", None) else None,
+        "failed_auth_count": int(getattr(a, "failed_auth_count", 0) or 0),
         "status": a.status,
         "execution_state": a.execution_state or "ACTIVE",
         "trust_tier": a.trust_tier or "STANDARD",
@@ -181,6 +361,8 @@ def register_agent(
 
     raw_key, prefix, key_hash = generate_agent_api_key()
     agent_code = _next_agent_code(db)
+    ttl_days = payload.key_ttl_days or get_settings().DEFAULT_AGENT_KEY_TTL_DAYS
+    expires_at = datetime.now(timezone.utc) + timedelta(days=ttl_days)
 
     agent = ExternalAgent(
         agent_code=agent_code,
@@ -194,6 +376,8 @@ def register_agent(
         policy_config=payload.policy_config,
         api_key_prefix=prefix,
         api_key_hash=key_hash,
+        key_version=1,
+        api_key_expires_at=expires_at,
         status="ACTIVE",
         execution_state="ACTIVE",
         trust_tier=payload.trust_tier,
@@ -257,25 +441,22 @@ def get_agent_details(
     agent_id: str,
     db: Session = Depends(get_db),
     x_agent_api_key: Optional[str] = Header(default=None),
+    x_agent_token: Optional[str] = Header(default=None),
     x_organization_id: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
-    agent = (
-        db.query(ExternalAgent)
-        .filter((ExternalAgent.id == agent_id) | (ExternalAgent.agent_code == agent_id))
-        .first()
+    is_agent_bearer = bool(
+        authorization
+        and authorization.lower().startswith("bearer ")
+        and (
+            authorization.split(" ", 1)[1].strip().startswith("ags_live_")
+        )
     )
-    if not agent:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
-
-    # Allow access either by owning/admin JWT OR by the agent's own API key (tenant-bound)
-    if x_agent_api_key:
-        auth_agent = _authenticate_external_agent(db, x_agent_api_key, None, x_organization_id)
-        if auth_agent.id != agent.id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent mismatch.")
-    elif authorization and authorization.lower().startswith("bearer ags_live_"):
-        auth_agent = _authenticate_external_agent(db, None, authorization, x_organization_id)
-        if auth_agent.id != agent.id:
+    if x_agent_api_key or x_agent_token or is_agent_bearer:
+        agent = _authenticate_external_agent(
+            db, x_agent_api_key, authorization, x_organization_id, x_agent_token
+        )
+        if agent.id != agent_id and agent.agent_code != agent_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent mismatch.")
     else:
         from fastapi.security import HTTPAuthorizationCredentials
@@ -285,17 +466,117 @@ def get_agent_details(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
         creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=authorization.split(" ", 1)[1])
         user = get_current_user(credentials=creds, x_organization_id=x_organization_id, db=db)
+        agent = (
+            db.query(ExternalAgent)
+            .filter((ExternalAgent.id == agent_id) | (ExternalAgent.agent_code == agent_id))
+            .first()
+        )
+        if not agent:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
         _assert_agent_access(agent, user)
 
     owner = db.query(User).filter(User.id == agent.owner_user_id).first()
     return _serialize_agent(agent, owner.email if owner else None)
 
 
+@router.post("/token")
+@limiter.limit("60/minute")
+def issue_short_lived_agent_token(
+    request: Request,
+    payload: Optional[AgentTokenExchangeRequest] = Body(default=None),
+    db: Session = Depends(get_db),
+    x_agent_api_key: Optional[str] = Header(default=None),
+    x_organization_id: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    """Exchange a valid long-lived agent API key for a short-lived signed agent session token."""
+    agent = _authenticate_external_agent(db, x_agent_api_key, authorization, x_organization_id)
+    ttl = payload.ttl_seconds if payload else get_settings().AGENT_TOKEN_TTL_SECONDS
+    scopes = list(payload.scopes) if (payload and payload.scopes) else list(agent.registered_tools or [])
+    token, jti, exp_ts = mint_agent_session_token(
+        agent_id=agent.id,
+        agent_code=agent.agent_code,
+        organization_id=agent.organization_id,
+        key_version=int(agent.key_version or 1),
+        scopes=scopes,
+        ttl_seconds=ttl,
+    )
+    db.add(
+        AuditLog(
+            organization_id=agent.organization_id,
+            event_type="AGENT_SHORT_LIVED_TOKEN_ISSUED",
+            actor_user_id=agent.owner_user_id,
+            decision="ALLOW",
+            risk_level="LOW",
+            origin_source="SYSTEM_POLICY",
+            explanation=f"Issued short-lived agent token (jti={jti}, key_version={agent.key_version}) for {agent.agent_code}.",
+            details={"agent_id": agent.id, "jti": jti, "expires_at": exp_ts, "scopes": scopes},
+        )
+    )
+    db.commit()
+    return {
+        "agent_token": token,
+        "token_type": "agent_session",
+        "jti": jti,
+        "agent_id": agent.id,
+        "organization_id": agent.organization_id,
+        "key_version": int(agent.key_version or 1),
+        "expires_at": exp_ts,
+        "expires_in": max(30, min(int(ttl), 900)),
+        "scopes": scopes,
+    }
+
+
+@router.post("/token/revoke")
+def revoke_agent_token(
+    payload: AgentTokenRevokeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_recent_reauth),
+):
+    """Immediately revoke a short-lived agent token by JTI (or bump key_version to revoke all)."""
+    tenant_id = require_tenant_id(current_user)
+    if not payload.token_jti:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="token_jti is required.")
+    agent = (
+        db.query(ExternalAgent)
+        .filter(ExternalAgent.organization_id == tenant_id)
+        .first()
+    )
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No agent in active organization.")
+    existing = db.query(RevokedAgentToken).filter(RevokedAgentToken.jti == payload.token_jti).first()
+    if not existing:
+        db.add(
+            RevokedAgentToken(
+                jti=payload.token_jti,
+                agent_id=agent.id,
+                organization_id=tenant_id,
+                reason=payload.reason,
+                expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            )
+        )
+    db.add(
+        AuditLog(
+            organization_id=tenant_id,
+            event_type="AGENT_TOKEN_REVOKED",
+            actor_user_id=current_user.id,
+            decision="BLOCK",
+            risk_level="MEDIUM",
+            origin_source="SYSTEM_POLICY",
+            explanation=f"Revoked agent session token {payload.token_jti}: {payload.reason}",
+            details={"jti": payload.token_jti},
+        )
+    )
+    db.commit()
+    return {"status": "revoked", "jti": payload.token_jti}
+
+
 @router.post("/agent/{agent_id}/rotate-key")
 def rotate_agent_key(
     agent_id: str,
+    payload: Optional[AgentKeyRotateRequest] = Body(default=None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_recent_reauth),
 ):
     agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
     if not agent:
@@ -303,8 +584,13 @@ def rotate_agent_key(
     _assert_agent_access(agent, current_user)
 
     raw_key, prefix, key_hash = generate_agent_api_key()
+    now = datetime.now(timezone.utc)
+    ttl_days = (payload.key_ttl_days if payload and payload.key_ttl_days else None) or get_settings().DEFAULT_AGENT_KEY_TTL_DAYS
     agent.api_key_prefix = prefix
     agent.api_key_hash = key_hash
+    agent.key_version = int(agent.key_version or 1) + 1
+    agent.last_rotated_at = now
+    agent.api_key_expires_at = now + timedelta(days=ttl_days)
     agent.status = "ACTIVE"
     agent.execution_state = "ACTIVE"
     db.add(
@@ -315,8 +601,8 @@ def rotate_agent_key(
             decision="ALLOW",
             risk_level="LOW",
             origin_source="SYSTEM_POLICY",
-            explanation=f"Rotated API key for external agent {agent.name} ({agent.agent_code}).",
-            details={"agent_id": agent.id, "new_prefix": prefix},
+            explanation=f"Rotated API key for external agent {agent.name} ({agent.agent_code}) to key_version={agent.key_version}.",
+            details={"agent_id": agent.id, "new_prefix": prefix, "key_version": agent.key_version},
         )
     )
     db.commit()
@@ -329,7 +615,7 @@ def rotate_agent_key(
 def revoke_agent(
     agent_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_recent_reauth),
 ):
     agent = db.query(ExternalAgent).filter(ExternalAgent.id == agent_id).first()
     if not agent:
@@ -338,6 +624,7 @@ def revoke_agent(
 
     agent.status = "REVOKED"
     agent.execution_state = "REVOKED"
+    agent.key_version = int(agent.key_version or 1) + 1
     db.add(
         AuditLog(
             event_type="AGENT_REVOKED",
@@ -600,6 +887,7 @@ def _process_gateway_request(
     if execute_if_allowed:
         db.add(
             GatewayReplayNonce(
+                organization_id=agent.organization_id,
                 agent_id=agent.id,
                 request_id=request_id,
                 idempotency_key=payload.idempotency_key,
@@ -633,13 +921,16 @@ def gateway_tool_call(
     payload: GatewayToolCallRequest,
     db: Session = Depends(get_db),
     x_agent_api_key: Optional[str] = Header(default=None),
+    x_agent_token: Optional[str] = Header(default=None),
     x_organization_id: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
     x_request_timestamp: Optional[str] = Header(default=None),
     x_request_signature: Optional[str] = Header(default=None),
 ):
-    agent = _authenticate_external_agent(db, x_agent_api_key, authorization, x_organization_id)
-    raw_key = x_agent_api_key or (
+    agent = _authenticate_external_agent(
+        db, x_agent_api_key, authorization, x_organization_id, x_agent_token
+    )
+    raw_key = getattr(agent, "_auth_secret_material", None) or x_agent_api_key or (
         authorization.split(" ", 1)[1].strip()
         if authorization and authorization.lower().startswith("bearer ")
         else None
@@ -662,13 +953,16 @@ def gateway_evaluate(
     payload: GatewayToolCallRequest,
     db: Session = Depends(get_db),
     x_agent_api_key: Optional[str] = Header(default=None),
+    x_agent_token: Optional[str] = Header(default=None),
     x_organization_id: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
     x_request_timestamp: Optional[str] = Header(default=None),
     x_request_signature: Optional[str] = Header(default=None),
 ):
-    agent = _authenticate_external_agent(db, x_agent_api_key, authorization, x_organization_id)
-    raw_key = x_agent_api_key or (
+    agent = _authenticate_external_agent(
+        db, x_agent_api_key, authorization, x_organization_id, x_agent_token
+    )
+    raw_key = getattr(agent, "_auth_secret_material", None) or x_agent_api_key or (
         authorization.split(" ", 1)[1].strip()
         if authorization and authorization.lower().startswith("bearer ")
         else None
@@ -1021,10 +1315,14 @@ def scan_tool_output(
     payload: ToolOutputScanRequest,
     db: Session = Depends(get_db),
     x_agent_api_key: Optional[str] = Header(default=None),
+    x_agent_token: Optional[str] = Header(default=None),
+    x_organization_id: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
     """Scan external tool outputs for prompt-injection & sensitive leaks before agent ingestion."""
-    agent = _authenticate_external_agent(db, x_agent_api_key, authorization)
+    agent = _authenticate_external_agent(
+        db, x_agent_api_key, authorization, x_organization_id, x_agent_token
+    )
     inj = PromptInjectionDetector().analyze(
         payload.output_text,
         source_type=payload.source_type,
@@ -1144,11 +1442,16 @@ def delegated_agent_handoff(
     payload: AgentHandoffRequest,
     db: Session = Depends(get_db),
     x_agent_api_key: Optional[str] = Header(default=None),
+    x_agent_token: Optional[str] = Header(default=None),
+    x_organization_id: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
     """Multi-agent delegation boundary: enforce communication rules and isolate target agent permissions."""
-    source_agent = _authenticate_external_agent(db, x_agent_api_key, authorization)
-    target_agent = db.query(ExternalAgent).filter(ExternalAgent.id == payload.target_agent_id).first()
+    source_agent = _authenticate_external_agent(
+        db, x_agent_api_key, authorization, x_organization_id, x_agent_token
+    )
+    with system_rls_context(db, reason="cross_tenant_handoff_check"):
+        target_agent = db.query(ExternalAgent).filter(ExternalAgent.id == payload.target_agent_id).first()
     if not target_agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target agent not found.")
     if (
