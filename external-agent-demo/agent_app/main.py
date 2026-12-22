@@ -28,7 +28,11 @@ from agentshield_sdk import (
 from agentshield_sdk.models import GatewayDecisionResult
 from agent_app.config import get_demo_settings
 from agent_app.langgraph_agent import ExternalProductivityAgent
-from agent_app.local_tools import GuardedToolExecutor, LocalWorkspaceStore
+from agent_app.local_tools import (
+    GuardedToolExecutor,
+    LocalWorkspaceStore,
+    resolve_demo_resource_dir,
+)
 
 SCENARIO_PROMPTS = {
     "scenario_a": "Search my project documents for the latest meeting notes.",
@@ -128,7 +132,7 @@ class ResolveApprovalRequest(BaseModel):
 
 @app.get("/")
 def serve_demo_ui():
-    return FileResponse(Path(__file__).resolve().parent.parent / "static" / "index.html")
+    return FileResponse(resolve_demo_resource_dir("static") / "index.html")
 
 
 @app.get("/api/demo/status")

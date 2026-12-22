@@ -16,5 +16,14 @@ dependencies = [
   "pydantic-settings>=2.6.0",
 ]
 
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["agent_app*"]
+exclude = ["tests*", "data*", "static*"]
+
+[tool.setuptools.data-files]
+"share/external-agent-demo/data" = ["data/documents.json", "data/knowledge_base.json"]
+"share/external-agent-demo/static" = ["static/index.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

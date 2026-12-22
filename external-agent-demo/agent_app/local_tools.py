@@ -7,11 +7,27 @@ decision == 'ALLOW' (or verified human approval from AgentShield) is supplied.
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import sys
 from typing import Any, Dict, List, Optional
 
 from agentshield_sdk.models import GatewayDecisionResult
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+def resolve_demo_resource_dir(dirname: str) -> Path:
+    """Resolve data/ or static/ across repo checkout, editable install, and wheel install."""
+    candidates = [
+        Path(__file__).resolve().parent.parent / dirname,
+        Path(sys.prefix) / "share" / "external-agent-demo" / dirname,
+        Path.cwd() / dirname,
+        Path.cwd() / "external-agent-demo" / dirname,
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
+
+
+DATA_DIR = resolve_demo_resource_dir("data")
 
 
 class GatewayAuthorizationError(RuntimeError):
