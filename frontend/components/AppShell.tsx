@@ -6,18 +6,15 @@ import { usePathname, useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  BarChart3,
   Bell,
-  Bot,
   Boxes,
   CheckSquare,
   ChevronDown,
   ChevronRight,
-  Code2,
   Cpu,
   FileSearch,
-  GitBranch,
   LayoutDashboard,
-  Link2,
   LogOut,
   Menu,
   Moon,
@@ -26,15 +23,13 @@ import {
   PanelLeftOpen,
   Plug,
   Plus,
-  Radio,
+  Radar,
   Search,
   Settings,
   ShieldAlert,
   Siren,
   Sliders,
   Sun,
-  User as UserIcon,
-  Wrench,
   X,
 } from "lucide-react";
 import { BackendConnectivityBanner } from "@/components/BackendConnectivityBanner";
@@ -55,45 +50,97 @@ interface NavItem {
   label: string;
   section: string;
   icon: React.ComponentType<{ className?: string }>;
+  matchPrefixes?: string[];
+  requiredPermission?: string;
 }
 
 const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
   {
-    title: "Operations",
+    title: "Core SOC",
     items: [
-      { href: "/dashboard", label: "Overview", section: "Operations", icon: LayoutDashboard },
-      { href: "/integrations", label: "Agent Integrations", section: "Operations", icon: Plug },
-      { href: "/connected-agents", label: "AI Agents", section: "Operations", icon: Cpu },
-      { href: "/live-monitor", label: "Security Monitoring", section: "Operations", icon: Radio },
-      { href: "/traces", label: "Execution Traces", section: "Operations", icon: Activity },
-      { href: "/incidents", label: "Security Incidents", section: "Operations", icon: Siren },
+      { href: "/dashboard", label: "Overview", section: "Core SOC", icon: LayoutDashboard },
+      { href: "/threat-intelligence", label: "Threat Intelligence", section: "Core SOC", icon: Radar },
+      { href: "/behavioral-analytics", label: "Behavioral Analytics", section: "Core SOC", icon: Activity },
+      {
+        href: "/security-operations",
+        label: "Security Operations",
+        section: "Core SOC",
+        icon: Siren,
+        matchPrefixes: ["/live-monitor", "/incidents", "/traces"],
+      },
     ],
   },
   {
-    title: "Governance & Policy",
+    title: "Agents & Policy",
     items: [
+      {
+        href: "/connected-agents",
+        label: "Agent Management",
+        section: "Agents & Policy",
+        icon: Cpu,
+        matchPrefixes: ["/tool-inventory"],
+      },
+      { href: "/policies", label: "Policy Center", section: "Agents & Policy", icon: Sliders },
+      { href: "/approvals", label: "Approvals", section: "Agents & Policy", icon: CheckSquare },
+      {
+        href: "/attack-lab",
+        label: "Attack Lab",
+        section: "Agents & Policy",
+        icon: ShieldAlert,
+        matchPrefixes: ["/playground"],
+      },
+    ],
+  },
+  {
+    title: "Governance & Platform",
+    items: [
+      {
+        href: "/audit",
+        label: "Activity & Audit",
+        section: "Governance",
+        icon: FileSearch,
+        matchPrefixes: ["/provenance"],
+      },
       { href: "/organization", label: "Organization", section: "Governance", icon: Network },
-      { href: "/tool-inventory", label: "Tool Inventory", section: "Governance", icon: Wrench },
-      { href: "/policies", label: "Policy Management", section: "Governance", icon: Sliders },
-      { href: "/approvals", label: "Human Approvals", section: "Governance", icon: CheckSquare },
-      { href: "/provenance", label: "Provenance", section: "Governance", icon: GitBranch },
-      { href: "/audit", label: "Audit & Reports", section: "Governance", icon: FileSearch },
-    ],
-  },
-  {
-    title: "Platform & Account",
-    items: [
-      { href: "/developer-portal", label: "Developer Portal", section: "Platform", icon: Code2 },
-      { href: "/connected-services", label: "Connected Services", section: "Platform", icon: Link2 },
-      { href: "/playground", label: "Playground", section: "Platform", icon: Bot },
-      { href: "/attack-lab", label: "Attack Lab", section: "Platform", icon: ShieldAlert },
-      { href: "/profile", label: "User Profile", section: "Account", icon: UserIcon },
-      { href: "/settings", label: "Settings", section: "Account", icon: Settings },
+      {
+        href: "/integrations",
+        label: "Integrations",
+        section: "Platform",
+        icon: Plug,
+        matchPrefixes: ["/connected-services", "/developer-portal"],
+      },
+      { href: "/reports", label: "Reports & Analytics", section: "Platform", icon: BarChart3 },
+      {
+        href: "/settings",
+        label: "Settings",
+        section: "Account",
+        icon: Settings,
+        matchPrefixes: ["/profile"],
+      },
     ],
   },
 ];
 
+const QUICK_JUMP_EXTRAS: Array<{ href: string; label: string; section: string }> = [
+  { href: "/live-monitor", label: "Live Event Stream", section: "Security Operations" },
+  { href: "/incidents", label: "Security Incidents", section: "Security Operations" },
+  { href: "/traces", label: "Execution Traces", section: "Security Operations" },
+  { href: "/tool-inventory", label: "Tool Inventory", section: "Agent Management" },
+  { href: "/playground", label: "Agent Playground", section: "Attack Lab" },
+  { href: "/provenance", label: "Provenance Explorer", section: "Activity & Audit" },
+  { href: "/connected-services", label: "Connected Services", section: "Integrations" },
+  { href: "/developer-portal", label: "Developer Portal", section: "Integrations" },
+  { href: "/profile", label: "User Profile & Security", section: "Settings" },
+];
+
 const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+
+function isNavItemActive(item: NavItem, pathname: string): boolean {
+  if (pathname === item.href || pathname.startsWith(`${item.href}/`)) return true;
+  return (item.matchPrefixes || []).some(
+    (pref) => pathname === pref || pathname.startsWith(`${pref}/`)
+  );
+}
 
 export function AppShell({
   title,
@@ -246,26 +293,34 @@ export function AppShell({
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await apiFetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore network/401 on client sign-out
+    }
     clearAuthSession();
     router.push("/login");
   };
 
   const activeNav = useMemo(
-    () =>
-      ALL_NAV_ITEMS.find(
-        (item) => pathname === item.href || pathname.startsWith(`${item.href}/`)
-      ),
+    () => ALL_NAV_ITEMS.find((item) => isNavItemActive(item, pathname)),
     [pathname]
   );
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    return ALL_NAV_ITEMS.filter(
-      (i) =>
-        i.label.toLowerCase().includes(q) || i.section.toLowerCase().includes(q)
-    ).slice(0, 8);
+    const combined = [
+      ...ALL_NAV_ITEMS.map((i) => ({ href: i.href, label: i.label, section: i.section })),
+      ...QUICK_JUMP_EXTRAS,
+    ];
+    return combined
+      .filter(
+        (i) =>
+          i.label.toLowerCase().includes(q) || i.section.toLowerCase().includes(q)
+      )
+      .slice(0, 8);
   }, [searchQuery]);
 
   if (!ready) {
@@ -390,9 +445,7 @@ export function AppShell({
               <div className="space-y-0.5">
                 {group.items.map((item) => {
                   const Icon = item.icon;
-                  const active =
-                    pathname === item.href ||
-                    pathname.startsWith(`${item.href}/`);
+                  const active = isNavItemActive(item, pathname);
                   return (
                     <Link
                       key={item.href}
@@ -480,7 +533,7 @@ export function AppShell({
               <Menu className="h-4 w-4" />
             </button>
 
-            <div className="flex min-w-0 items-center gap-1.5 text-xs">
+            <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-xs">
               <Link href="/dashboard" className="hidden text-muted hover:text-foreground sm:inline">
                 AgentShield
               </Link>
@@ -489,10 +542,18 @@ export function AppShell({
                   <ChevronRight className="hidden h-3.5 w-3.5 text-subtle sm:inline" />
                   <span className="hidden text-muted sm:inline">{activeNav.section}</span>
                   <ChevronRight className="hidden h-3.5 w-3.5 text-subtle sm:inline" />
+                  {pathname !== activeNav.href && (
+                    <>
+                      <Link href={activeNav.href} className="hidden text-muted hover:text-foreground md:inline">
+                        {activeNav.label}
+                      </Link>
+                      <ChevronRight className="hidden h-3.5 w-3.5 text-subtle md:inline" />
+                    </>
+                  )}
                 </>
               )}
               <span className="truncate font-semibold text-foreground">{title}</span>
-            </div>
+            </nav>
           </div>
 
           <div className="flex items-center gap-2">

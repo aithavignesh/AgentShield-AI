@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRightLeft,
   Building2,
   Check,
   Copy,
+  KeyRound,
   Network,
   Plus,
   Shield,
@@ -23,9 +24,21 @@ import {
   MetricTile,
   SectionHeader,
 } from "@/components/ui/primitives";
+import {
+  AccessDeniedState,
+  DataColumn,
+  DataTable,
+  ErrorState,
+  FilterToolbar,
+  PageTabs,
+  hasUserPermission,
+  readStoredUser,
+} from "@/components/soc";
 import { apiFetch, setAuthSession } from "@/services/api";
 import { useToast } from "@/components/ui/ToastProvider";
 import { OrganizationSummary, SecurityPolicy, User, V3DashboardResponse } from "@/types";
+
+type OrgTab = "workspaces" | "departments" | "employees" | "roles";
 
 interface OrgProfile {
   id: string;
@@ -69,6 +82,8 @@ interface RoleItem {
 export default function OrganizationPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [tab, setTab] = useState<OrgTab>("workspaces");
+  const [user, setUser] = useState<User | null>(null);
 
   const [newOrgName, setNewOrgName] = useState("");
   const [newOrgDomain, setNewOrgDomain] = useState("acme-tenant.local");
@@ -84,6 +99,15 @@ export default function OrganizationPage() {
   const [invDeptId, setInvDeptId] = useState("");
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
+
+  const [empSearch, setEmpSearch] = useState("");
+
+  useEffect(() => {
+    setUser(readStoredUser());
+  }, []);
+
+  const canManageOrg = hasUserPermission(user, "can_manage_organization");
+  const canManageEmployees = hasUserPermission(user, "can_manage_employees");
 
   const myOrgsQuery = useQuery<{
     active_organization_id: string | null;
@@ -127,6 +151,7 @@ export default function OrganizationPage() {
   });
 
   const notifySessionChanged = () => {
+    setUser(readStoredUser());
     window.dispatchEvent(new Event("agentshield-session-updated"));
   };
 
@@ -278,11 +303,93 @@ export default function OrganizationPage() {
   const policies = policiesQuery.data?.items || [];
   const kpis = telemetryQuery.data?.kpis;
 
+  const filteredEmployees = employees.filter((e) => {
+    const q = empSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      e.full_name.toLowerCase().includes(q) ||
+      e.email.toLowerCase().includes(q) ||
+      e.role.toLowerCase().includes(q) ||
+      (e.department || "").toLowerCase().includes(q)
+    );
+  });
+
+  const empColumns: Array<DataColumn<EmployeeItem>> = [
+    {
+      key: "name",
+      header: "Employee",
+      sortValue: (e) => e.full_name,
+      render: (e) => (
+        <div>
+          <p className="font-medium text-foreground">{e.full_name}</p>
+          <p className="font-mono text-[11px] text-subtle">{e.email}</p>
+        </div>
+      ),
+    },
+    {
+      key: "job",
+      header: "Job Title",
+      render: (e) => <span className="text-muted">{e.job_title || "—"}</span>,
+    },
+    {
+      key: "role",
+      header: "Role",
+      sortValue: (e) => e.role,
+      render: (e) => <span className="font-mono text-[11px] text-foreground">{e.role}</span>,
+    },
+    {
+      key: "dept",
+      header: "Department",
+      sortValue: (e) => e.department || "",
+      render: (e) => <span className="text-muted">{e.department || "Unassigned"}</span>,
+    },
+    {
+      key: "manager",
+      header: "Reports To (Manager)",
+      render: (e) => (
+        <span className="font-mono text-[11px] text-muted">
+          {e.manager_email ? `${e.manager_name} (${e.manager_email})` : "Executive / Top"}
+        </span>
+      ),
+    },
+    {
+      key: "status",
+      header: "Status",
+      sortValue: (e) => (e.is_active ? "ACTIVE" : "REVOKED"),
+      render: (e) => <DecisionBadge decision={e.is_active ? "ACTIVE" : "REVOKED"} />,
+    },
+    {
+      key: "action",
+      header: "Governance",
+      align: "right",
+      render: (e) => (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!canManageEmployees || toggleEmployeeActiveMutation.isPending}
+          onClick={() => toggleEmployeeActiveMutation.mutate(e)}
+        >
+          <Shield className="h-3 w-3" />
+          {e.is_active ? "Deactivate" : "Activate"}
+        </Button>
+      ),
+    },
+  ];
+
   return (
     <AppShell
-      title="Multi-Tenant Organization & RBAC"
-      subtitle="Onboard isolated tenant organizations, switch workspaces, and govern tenant-scoped employees, policies, and agents"
+      title="Organization & Tenant Governance"
+      subtitle="Manage isolated PostgreSQL RLS tenant workspaces, departments, employee hierarchies, and granular RBAC roles"
     >
+      {myOrgsQuery.isError && (
+        <div className="mb-5">
+          <ErrorState
+            message={(myOrgsQuery.error as Error)?.message || "Failed to load tenant profile."}
+            onRetry={() => myOrgsQuery.refetch()}
+          />
+        </div>
+      )}
+
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <MetricTile
           label="Active Organization"
@@ -310,328 +417,362 @@ export default function OrganizationPage() {
         />
       </div>
 
-      {/* Multi-Tenant Onboarding & Workspace Switching */}
-      <div className="mb-5 grid gap-5 lg:grid-cols-2">
-        <Card>
-          <SectionHeader
-            title="Authorized Tenant Workspaces"
-            description="Switch active tenant context; all APIs, agents, policies, approvals, and audit chains re-scope strictly"
-          />
-          <div className="p-4 space-y-2.5">
-            {myOrgs.length ? (
-              myOrgs.map((org) => {
-                const isCurrent = org.id === activeOrgId;
-                return (
-                  <div
-                    key={org.id}
-                    className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs ${
-                      isCurrent
-                        ? "border-[#C62828]/40 bg-[#FEF2F2]/60 dark:bg-[#C62828]/10"
-                        : "border-border bg-surface-subtle"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-foreground">{org.name}</span>
-                        {isCurrent && (
-                          <span className="rounded bg-[#C62828] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
-                            Active
-                          </span>
-                        )}
+      <PageTabs
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          { key: "workspaces", label: "Workspaces & Hierarchy", badge: myOrgs.length, icon: Building2 },
+          { key: "departments", label: "Departments & Budgets", badge: depts.length, icon: Network },
+          { key: "employees", label: "Employees & Invites", badge: employees.length, icon: Users },
+          { key: "roles", label: "Roles & RBAC Matrix", badge: roles.length, icon: KeyRound },
+        ]}
+      />
+
+      {tab === "workspaces" && (
+        <div className="space-y-5">
+          <div className="grid gap-5 lg:grid-cols-2">
+            <Card>
+              <SectionHeader
+                title="Authorized Tenant Workspaces"
+                description="Switch active tenant context; all APIs, agents, policies, approvals, and audit chains re-scope strictly"
+              />
+              <div className="space-y-2.5 p-4">
+                {myOrgs.length ? (
+                  myOrgs.map((org) => {
+                    const isCurrent = org.id === activeOrgId;
+                    return (
+                      <div
+                        key={org.id}
+                        className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs ${
+                          isCurrent
+                            ? "border-[#C62828]/40 bg-[#FEF2F2]/60 dark:bg-[#C62828]/10"
+                            : "border-border bg-surface-subtle"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-foreground">{org.name}</span>
+                            {isCurrent && (
+                              <span className="rounded bg-[#C62828] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 font-mono text-[11px] text-muted">
+                            @{org.domain} · role: {org.role} · {org.industry}
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant={isCurrent ? "secondary" : "primary"}
+                          disabled={isCurrent}
+                          loading={switchOrgMutation.isPending}
+                          onClick={() => switchOrgMutation.mutate(org.id)}
+                        >
+                          <ArrowRightLeft className="h-3.5 w-3.5" />
+                          {isCurrent ? "Selected" : "Switch"}
+                        </Button>
                       </div>
-                      <p className="mt-0.5 font-mono text-[11px] text-muted">
-                        @{org.domain} · role: {org.role} · {org.industry}
+                    );
+                  })
+                ) : (
+                  <EmptyState
+                    icon={<Building2 className="h-5 w-5" />}
+                    title="No organizations linked"
+                    description="Create your first isolated organization on the right."
+                  />
+                )}
+              </div>
+            </Card>
+
+            <Card>
+              <SectionHeader
+                title="Create & Onboard New Organization"
+                description="Provision an independent tenant boundary with an isolated default policy and owner RBAC membership"
+              />
+              <div className="space-y-3 p-4">
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    placeholder="Organization Name (e.g. NovaBank AI)"
+                    value={newOrgName}
+                    onChange={(e) => setNewOrgName(e.target.value)}
+                    className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground sm:col-span-3"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Corporate domain (novabank.local)"
+                    value={newOrgDomain}
+                    onChange={(e) => setNewOrgDomain(e.target.value)}
+                    className="h-9 rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground sm:col-span-1"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Industry"
+                    value={newOrgIndustry}
+                    onChange={(e) => setNewOrgIndustry(e.target.value)}
+                    className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground sm:col-span-2"
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  onClick={() => createOrgMutation.mutate()}
+                  disabled={newOrgName.trim().length < 2}
+                  loading={createOrgMutation.isPending}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Onboard Isolated Organization
+                </Button>
+                {telemetryQuery.data && (
+                  <div className="rounded-lg border border-border bg-surface-subtle px-3 py-2 text-[11px] text-muted">
+                    Tenant 7d Telemetry: <strong className="text-foreground">{kpis?.total_executions ?? 0}</strong> tool calls ·{" "}
+                    <strong className="text-[#15803D]">{kpis?.allowed_actions ?? 0}</strong> allowed ·{" "}
+                    <strong className="text-[#C62828]">{kpis?.blocked_actions ?? 0}</strong> blocked ·{" "}
+                    <strong className="text-[#D97706]">{kpis?.pending_approvals ?? 0}</strong> pending approvals
+                  </div>
+                )}
+              </div>
+            </Card>
+          </div>
+
+          <div className="space-y-3">
+            <SectionHeader
+              title="Tenant Reporting Hierarchy & Employee Directory"
+              description="Only members of the active organization appear here; cross-tenant assignments and self-approvals are rejected"
+            />
+            <DataTable
+              rows={employees}
+              columns={empColumns}
+              rowKey={(r) => r.id}
+              loading={empQuery.isLoading}
+              pageSize={10}
+              emptyTitle="No employees found"
+              emptyDescription="Members onboarded into the active organization will appear here."
+            />
+          </div>
+        </div>
+      )}
+
+      {tab === "departments" && (
+        <div className="space-y-4">
+          {!canManageOrg && (
+            <AccessDeniedState
+              permission="can_manage_organization"
+              feature="Creating or editing organizational departments is restricted to organization administrators."
+            />
+          )}
+          <Card>
+            <SectionHeader
+              title="Departments & Risk Budgets"
+              description="Tenant-scoped spending limits and department risk tiers"
+            />
+            <div className="p-4">
+              <div className="mb-4 grid gap-2 sm:grid-cols-4">
+                <input
+                  type="text"
+                  disabled={!canManageOrg}
+                  placeholder="Name (e.g. Legal)"
+                  value={deptName}
+                  onChange={(e) => setDeptName(e.target.value)}
+                  className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground disabled:opacity-60"
+                />
+                <input
+                  type="text"
+                  disabled={!canManageOrg}
+                  placeholder="Description"
+                  value={deptDesc}
+                  onChange={(e) => setDeptDesc(e.target.value)}
+                  className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground disabled:opacity-60"
+                />
+                <input
+                  type="number"
+                  disabled={!canManageOrg}
+                  placeholder="Max Spend USD"
+                  value={deptBudget}
+                  onChange={(e) => setDeptBudget(e.target.value)}
+                  className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 font-mono text-xs text-foreground disabled:opacity-60"
+                />
+                <Button
+                  size="sm"
+                  onClick={() => createDeptMutation.mutate()}
+                  disabled={!canManageOrg || !deptName.trim()}
+                  loading={createDeptMutation.isPending}
+                >
+                  Add Dept
+                </Button>
+              </div>
+              <div className="grid gap-2.5 md:grid-cols-2">
+                {depts.map((d) => (
+                  <div
+                    key={d.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2.5 text-xs"
+                  >
+                    <div>
+                      <span className="font-semibold text-foreground">{d.name}</span>
+                      <p className="text-[11px] text-muted">
+                        Manager: {d.manager_name || "Unassigned"} · {d.member_count} members
                       </p>
                     </div>
-                    <Button
-                      size="sm"
-                      variant={isCurrent ? "secondary" : "primary"}
-                      disabled={isCurrent}
-                      loading={switchOrgMutation.isPending}
-                      onClick={() => switchOrgMutation.mutate(org.id)}
-                    >
-                      <ArrowRightLeft className="h-3.5 w-3.5" />
-                      {isCurrent ? "Selected" : "Switch"}
-                    </Button>
-                  </div>
-                );
-              })
-            ) : (
-              <EmptyState
-                icon={<Building2 className="h-5 w-5" />}
-                title="No organizations linked"
-                description="Create your first isolated organization on the right."
-              />
-            )}
-          </div>
-        </Card>
-
-        <Card>
-          <SectionHeader
-            title="Create & Onboard New Organization"
-            description="Provision an independent tenant boundary with an isolated default policy and owner RBAC membership"
-          />
-          <div className="p-4 space-y-3">
-            <div className="grid gap-2.5 sm:grid-cols-3">
-              <input
-                type="text"
-                placeholder="Organization Name (e.g. NovaBank AI)"
-                value={newOrgName}
-                onChange={(e) => setNewOrgName(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground sm:col-span-3"
-              />
-              <input
-                type="text"
-                placeholder="Corporate domain (novabank.local)"
-                value={newOrgDomain}
-                onChange={(e) => setNewOrgDomain(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-3 font-mono text-xs text-foreground sm:col-span-1"
-              />
-              <input
-                type="text"
-                placeholder="Industry"
-                value={newOrgIndustry}
-                onChange={(e) => setNewOrgIndustry(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground sm:col-span-2"
-              />
-            </div>
-            <Button
-              size="sm"
-              onClick={() => createOrgMutation.mutate()}
-              disabled={newOrgName.trim().length < 2}
-              loading={createOrgMutation.isPending}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Onboard Isolated Organization
-            </Button>
-            {telemetryQuery.data && (
-              <div className="rounded-lg border border-border bg-surface-subtle px-3 py-2 text-[11px] text-muted">
-                Tenant 7d Telemetry: <strong className="text-foreground">{kpis?.total_executions ?? 0}</strong> tool calls ·{" "}
-                <strong className="text-[#15803D]">{kpis?.allowed_actions ?? 0}</strong> allowed ·{" "}
-                <strong className="text-[#C62828]">{kpis?.blocked_actions ?? 0}</strong> blocked ·{" "}
-                <strong className="text-[#D97706]">{kpis?.pending_approvals ?? 0}</strong> pending approvals
-              </div>
-            )}
-          </div>
-        </Card>
-      </div>
-
-      {/* Departments & Employee Invitations */}
-      <div className="mb-5 grid gap-5 lg:grid-cols-2">
-        <Card>
-          <SectionHeader
-            title="Departments & Risk Budgets"
-            description="Tenant-scoped spending limits and department risk tiers"
-          />
-          <div className="p-4">
-            <div className="mb-4 grid gap-2 sm:grid-cols-4">
-              <input
-                type="text"
-                placeholder="Name (e.g. Legal)"
-                value={deptName}
-                onChange={(e) => setDeptName(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground"
-              />
-              <input
-                type="text"
-                placeholder="Description"
-                value={deptDesc}
-                onChange={(e) => setDeptDesc(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground"
-              />
-              <input
-                type="number"
-                placeholder="Max Spend USD"
-                value={deptBudget}
-                onChange={(e) => setDeptBudget(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-2.5 font-mono text-xs text-foreground"
-              />
-              <Button
-                size="sm"
-                onClick={() => createDeptMutation.mutate()}
-                disabled={!deptName.trim()}
-                loading={createDeptMutation.isPending}
-              >
-                Add Dept
-              </Button>
-            </div>
-            <div className="space-y-2">
-              {depts.map((d) => (
-                <div
-                  key={d.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs"
-                >
-                  <div>
-                    <span className="font-semibold text-foreground">{d.name}</span>
-                    <p className="text-[11px] text-muted">
-                      Manager: {d.manager_name || "Unassigned"} · {d.member_count} members
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 font-mono text-[11px]">
-                    <span className="rounded border border-border px-1.5 py-0.5 text-muted">
+                    <span className="rounded border border-border px-2 py-0.5 font-mono text-[11px] text-muted">
                       ${(d.max_spend_usd ?? 1000).toLocaleString()} cap
                     </span>
                   </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </Card>
-
-        <Card>
-          <SectionHeader
-            title="Invite Employee to Active Organization"
-            description="Provision tenant-scoped identities with assigned RBAC role and department"
-          />
-          <div className="p-4 space-y-3">
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              <input
-                type="email"
-                placeholder="employee@company.local"
-                value={invEmail}
-                onChange={(e) => setInvEmail(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground"
-              />
-              <input
-                type="text"
-                placeholder="Full Name"
-                value={invName}
-                onChange={(e) => setInvName(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground"
-              />
-              <select
-                value={invRole}
-                onChange={(e) => setInvRole(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground"
-              >
-                {roles.map((r) => (
-                  <option key={r.id} value={r.name}>
-                    {r.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={invDeptId}
-                onChange={(e) => setInvDeptId(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground"
-              >
-                <option value="">Select department...</option>
-                {depts.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <Button
-              size="sm"
-              onClick={() => inviteMutation.mutate()}
-              disabled={!invEmail.trim() || !invName.trim()}
-              loading={inviteMutation.isPending}
-            >
-              <UserPlus className="h-3.5 w-3.5" />
-              Issue Tenant Invitation
-            </Button>
-
-            {issuedToken && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-[#15803D]/30 bg-[#F0FDF4] px-3 py-2 text-[11px] dark:bg-[#15803D]/15">
-                <span className="truncate font-mono text-foreground">
-                  One-Time Invite Token: {issuedToken}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(issuedToken);
-                    setCopiedToken(true);
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface px-2 py-1 font-medium text-foreground"
-                >
-                  {copiedToken ? <Check className="h-3 w-3 text-[#15803D]" /> : <Copy className="h-3 w-3" />}
-                  {copiedToken ? "Copied" : "Copy"}
-                </button>
-              </div>
-            )}
-
-            {invitations.length > 0 && (
-              <div className="mt-3 space-y-1.5 border-t border-border pt-3">
-                <p className="text-[11px] font-medium text-muted">Recent Tenant Invitations</p>
-                {invitations.slice(0, 4).map((inv) => (
-                  <div key={inv.id} className="flex items-center justify-between text-[11px] text-muted">
-                    <span className="font-mono text-foreground">{inv.email}</span>
-                    <span>
-                      {inv.role_name} · {inv.status}
-                    </span>
-                  </div>
                 ))}
               </div>
-            )}
-          </div>
-        </Card>
-      </div>
-
-      <Card className="overflow-hidden">
-        <SectionHeader
-          title="Tenant Reporting Hierarchy & Employee Directory"
-          description="Only members of the active organization appear here; cross-tenant assignments and self-approvals are rejected"
-        />
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-border bg-surface-subtle text-[11px] text-muted">
-              <tr>
-                <th className="px-4 py-2.5 font-medium">Employee</th>
-                <th className="px-4 py-2.5 font-medium">Job Title</th>
-                <th className="px-4 py-2.5 font-medium">Role</th>
-                <th className="px-4 py-2.5 font-medium">Department</th>
-                <th className="px-4 py-2.5 font-medium">Reports To (Manager)</th>
-                <th className="px-4 py-2.5 font-medium">Status</th>
-                <th className="px-4 py-2.5 font-medium text-right">Governance</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {employees.length ? (
-                employees.map((e) => (
-                  <tr key={e.id} className="h-11 hover:bg-surface-hover">
-                    <td className="px-4 py-2">
-                      <p className="font-medium text-foreground">{e.full_name}</p>
-                      <p className="font-mono text-[11px] text-subtle">{e.email}</p>
-                    </td>
-                    <td className="px-4 py-2 text-muted">{e.job_title || "—"}</td>
-                    <td className="px-4 py-2 font-mono text-[11px] text-foreground">{e.role}</td>
-                    <td className="px-4 py-2 text-muted">{e.department || "Unassigned"}</td>
-                    <td className="px-4 py-2 font-mono text-[11px] text-muted">
-                      {e.manager_email ? `${e.manager_name} (${e.manager_email})` : "Executive / Top"}
-                    </td>
-                    <td className="px-4 py-2">
-                      <DecisionBadge decision={e.is_active ? "ACTIVE" : "REVOKED"} />
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={toggleEmployeeActiveMutation.isPending}
-                        onClick={() => toggleEmployeeActiveMutation.mutate(e)}
-                      >
-                        <Shield className="h-3 w-3" />
-                        {e.is_active ? "Deactivate" : "Activate"}
-                      </Button>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={7}>
-                    <EmptyState
-                      icon={<Users className="h-5 w-5" />}
-                      title="No employees found"
-                      description="Members onboarded into the active organization will appear here."
-                    />
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+            </div>
+          </Card>
         </div>
-      </Card>
+      )}
+
+      {tab === "employees" && (
+        <div className="space-y-5">
+          {!canManageEmployees && (
+            <AccessDeniedState
+              permission="can_manage_employees"
+              feature="Inviting or deactivating employees is restricted to organization administrators."
+            />
+          )}
+          <Card>
+            <SectionHeader
+              title="Invite Employee to Active Organization"
+              description="Provision tenant-scoped identities with assigned RBAC role and department"
+            />
+            <div className="space-y-3 p-4">
+              <div className="grid gap-2.5 sm:grid-cols-4">
+                <input
+                  type="email"
+                  disabled={!canManageEmployees}
+                  placeholder="employee@company.local"
+                  value={invEmail}
+                  onChange={(e) => setInvEmail(e.target.value)}
+                  className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground disabled:opacity-60"
+                />
+                <input
+                  type="text"
+                  disabled={!canManageEmployees}
+                  placeholder="Full Name"
+                  value={invName}
+                  onChange={(e) => setInvName(e.target.value)}
+                  className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground disabled:opacity-60"
+                />
+                <select
+                  disabled={!canManageEmployees}
+                  value={invRole}
+                  onChange={(e) => setInvRole(e.target.value)}
+                  className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground disabled:opacity-60"
+                >
+                  {roles.map((r) => (
+                    <option key={r.id} value={r.name}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  disabled={!canManageEmployees}
+                  value={invDeptId}
+                  onChange={(e) => setInvDeptId(e.target.value)}
+                  className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground disabled:opacity-60"
+                >
+                  <option value="">Select department...</option>
+                  {depts.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <Button
+                size="sm"
+                onClick={() => inviteMutation.mutate()}
+                disabled={!canManageEmployees || !invEmail.trim() || !invName.trim()}
+                loading={inviteMutation.isPending}
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                Issue Tenant Invitation
+              </Button>
+
+              {issuedToken && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#15803D]/30 bg-[#F0FDF4] px-3 py-2 text-[11px] dark:bg-[#15803D]/15">
+                  <span className="truncate font-mono text-foreground">
+                    One-Time Invite Token: {issuedToken}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(issuedToken);
+                      setCopiedToken(true);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface px-2 py-1 font-medium text-foreground"
+                  >
+                    {copiedToken ? <Check className="h-3 w-3 text-[#15803D]" /> : <Copy className="h-3 w-3" />}
+                    {copiedToken ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              )}
+
+              {invitations.length > 0 && (
+                <div className="mt-3 space-y-1.5 border-t border-border pt-3">
+                  <p className="text-[11px] font-medium text-muted">Recent Tenant Invitations</p>
+                  {invitations.slice(0, 4).map((inv) => (
+                    <div key={inv.id} className="flex items-center justify-between text-[11px] text-muted">
+                      <span className="font-mono text-foreground">{inv.email}</span>
+                      <span>
+                        {inv.role_name} · {inv.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </Card>
+
+          <FilterToolbar
+            search={empSearch}
+            onSearchChange={setEmpSearch}
+            searchPlaceholder="Filter tenant employees by name, email, role, or department..."
+            hasActiveFilters={Boolean(empSearch)}
+            onClear={() => setEmpSearch("")}
+          />
+          <DataTable
+            rows={filteredEmployees}
+            columns={empColumns}
+            rowKey={(r) => r.id}
+            loading={empQuery.isLoading}
+            pageSize={12}
+          />
+        </div>
+      )}
+
+      {tab === "roles" && (
+        <div className="grid gap-4 md:grid-cols-2">
+          {roles.map((role) => (
+            <Card key={role.id} className="p-4 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-sm font-semibold text-foreground">{role.name}</span>
+                <span className="rounded border border-border bg-surface-subtle px-2 py-0.5 font-mono text-[10px] text-muted">
+                  RBAC Role
+                </span>
+              </div>
+              <p className="mt-1 text-muted">{role.description}</p>
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {Object.entries(role.permissions || {}).map(([perm, enabled]) => (
+                  <span
+                    key={perm}
+                    className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                      enabled
+                        ? "border-[#15803D]/30 bg-[#15803D]/10 text-[#15803D] dark:text-[#4ade80]"
+                        : "border-border bg-surface-subtle text-subtle"
+                    }`}
+                  >
+                    {enabled ? "✓ " : "— "}
+                    {perm}
+                  </span>
+                ))}
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
     </AppShell>
   );
 }

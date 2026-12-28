@@ -271,6 +271,10 @@ export interface ExternalAgent {
   policy_config: Record<string, unknown>;
   api_key_prefix: string;
   api_key?: string;
+  key_version?: number;
+  api_key_expires_at?: string | null;
+  last_rotated_at?: string | null;
+  failed_auth_count?: number;
   status: string;
   execution_state?: string;
   trust_tier?: string;
@@ -518,4 +522,29 @@ export interface NotificationPreferences {
   notify_agent_revoked: boolean;
   notify_connector_errors: boolean;
   digest_frequency: "realtime" | "hourly" | "daily";
+}
+
+export interface UserSessionItem {
+  id: string;
+  organization_id?: string | null;
+  ip_address?: string | null;
+  user_agent?: string | null;
+  is_current: boolean;
+  is_revoked: boolean;
+  revoked_reason?: string | null;
+  last_seen_at?: string | null;
+  expires_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface AgentShortTokenResponse {
+  agent_token: string;
+  token_type: string;
+  jti: string;
+  agent_id: string;
+  organization_id?: string | null;
+  key_version: number;
+  expires_at: number;
+  expires_in: number;
+  scopes: string[];
 }
