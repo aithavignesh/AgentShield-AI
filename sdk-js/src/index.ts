@@ -207,6 +207,51 @@ export class AgentShieldClient {
     return profile;
   }
 
+  async getActionStatus(actionId: string): Promise<Record<string, unknown>> {
+    if (!actionId?.trim()) {
+      throw new AgentShieldValidationError("actionId is required.");
+    }
+    return this.request("GET", `/api/v2/gateway/tool-call/${encodeURIComponent(actionId.trim())}/status`);
+  }
+
+  async listMcpTools(): Promise<Array<Record<string, unknown>>> {
+    const res = await this.request<Record<string, unknown>>("POST", "/mcp", {
+      jsonrpc: "2.0",
+      id: randomUUID(),
+      method: "tools/list",
+      params: {},
+    });
+    if (res.error) {
+      throw new AgentShieldValidationError(String((res.error as Record<string, unknown>).message ?? "MCP tools/list error"));
+    }
+    const result = (res.result ?? {}) as Record<string, unknown>;
+    return Array.isArray(result.tools) ? (result.tools as Array<Record<string, unknown>>) : [];
+  }
+
+  async callMcpTool(params: {
+    name: string;
+    arguments?: Record<string, unknown>;
+    context?: ToolCallContext;
+  }): Promise<Record<string, unknown>> {
+    if (!params.name?.trim()) {
+      throw new AgentShieldValidationError("MCP tool name is required.");
+    }
+    const args: Record<string, unknown> = { ...(params.arguments ?? {}) };
+    if (params.context) {
+      args._agentshield = params.context;
+    }
+    const res = await this.request<Record<string, unknown>>("POST", "/mcp", {
+      jsonrpc: "2.0",
+      id: randomUUID(),
+      method: "tools/call",
+      params: { name: params.name.trim(), arguments: args },
+    });
+    if (res.error) {
+      throw new AgentShieldValidationError(String((res.error as Record<string, unknown>).message ?? "MCP tools/call error"));
+    }
+    return (res.result ?? {}) as Record<string, unknown>;
+  }
+
   async executeTool(params: {
     toolName: string;
     operation?: string;
@@ -349,6 +394,48 @@ export class AgentShieldClient {
       }
       const localOutput = await localHandler(args);
       return { ...evalRes, executed: true, localOutput };
+    };
+  }
+
+  /**
+   * Intercept OpenAI ChatCompletions/Responses `tool_calls` payloads via AgentShield Gateway.
+   */
+  async handleOpenAIToolCall<TOut = unknown>(params: {
+    toolCall: { function?: { name?: string; arguments?: string | Record<string, unknown> }; name?: string; arguments?: string | Record<string, unknown> };
+    context: ToolCallContext;
+    localHandler?: (args: Record<string, unknown>) => Promise<TOut> | TOut;
+  }): Promise<GatewayDecisionResult & { localOutput?: TOut }> {
+    const fn = params.toolCall.function ?? params.toolCall;
+    const rawName = (fn.name ?? "").trim();
+    if (!rawName) {
+      throw new AgentShieldValidationError("OpenAI toolCall missing function name.");
+    }
+    let parsedArgs: Record<string, unknown> = {};
+    if (typeof fn.arguments === "string") {
+      parsedArgs = fn.arguments.trim() ? (JSON.parse(fn.arguments) as Record<string, unknown>) : {};
+    } else if (fn.arguments && typeof fn.arguments === "object") {
+      parsedArgs = fn.arguments;
+    }
+    if (params.localHandler) {
+      return this.guardTool(rawName, undefined, params.localHandler)(parsedArgs, params.context);
+    }
+    return this.executeTool({ toolName: rawName, arguments: parsedArgs, context: params.context });
+  }
+
+  /**
+   * Build a Vercel AI SDK / LangChain.js compatible guarded tool executor.
+   */
+  asLangChainToolExecutor<TOut = unknown>(params: {
+    toolName: string;
+    operation?: string;
+    description?: string;
+    localHandler: (args: Record<string, unknown>) => Promise<TOut> | TOut;
+  }) {
+    const guarded = this.guardTool(params.toolName, params.operation, params.localHandler);
+    return {
+      name: `${params.toolName}_${params.operation ?? "exec"}`,
+      description: params.description ?? `AgentShield-protected ${params.toolName}.${params.operation ?? "exec"}`,
+      execute: async (args: Record<string, unknown>, context: ToolCallContext) => guarded(args, context),
     };
   }
 }

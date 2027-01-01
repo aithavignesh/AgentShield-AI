@@ -79,6 +79,18 @@ test.describe("AgentShield AI v7 Enterprise SOC UI", () => {
     await page.getByRole("tab", { name: /Connected Services/i }).click();
     await page.getByRole("tab", { name: /Integration Health/i }).click();
 
+    // 5b. Connect AI Tools (/connectors): platform catalog, wizard -> PENDING_TEST -> live probe -> CONNECTED
+    await page.getByRole("link", { name: /Connect AI Tools/i }).click();
+    await page.waitForURL("**/connectors");
+    await expect(page.getByRole("heading", { name: "Connect AI Tools", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /^Connect$/i }).first().click();
+    await page.getByRole("button", { name: /Create Connector & Proceed to Verification/i }).click();
+    await expect(page.getByText(/PENDING_TEST/i).first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: /Run Live Connection Test/i }).click();
+    await expect(page.getByText(/Verified mcp_streamable_http handshake/i).first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: /Save Tool Permissions/i }).click();
+    await page.getByRole("tab", { name: /Integration Activity/i }).click();
+
     // 6. Agent Management (/connected-agents) & [id] detail tabs
     await nav.getByRole("link", { name: "Agent Management", exact: true }).click();
     await page.waitForURL("**/connected-agents");
@@ -179,6 +191,7 @@ test.describe("AgentShield AI v7 Enterprise SOC UI", () => {
       "/playground",
       "/provenance",
       "/connected-services",
+      "/connectors",
       "/developer-portal",
       "/profile",
     ];

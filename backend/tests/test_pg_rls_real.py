@@ -187,6 +187,7 @@ def test_pg_rls_catalog_role_and_enforcement(pg_app_runtime):
             "teams",
             "employee_invitations",
             "external_agents",
+            "ai_platform_connections",
             "gateway_replay_nonces",
             "revoked_agent_tokens",
             "integration_connections",
@@ -275,7 +276,7 @@ def test_pg_rls_catalog_role_and_enforcement(pg_app_runtime):
 
         # 4. Missing tenant context fails closed (0 rows across strict + corpus tables)
         clear_session_tenant_context(s)
-        for tbl in ("external_agents", "security_policies", "audit_logs", "documents", "email_messages", "database_records"):
+        for tbl in ("external_agents", "ai_platform_connections", "security_policies", "audit_logs", "documents", "email_messages", "database_records"):
             cnt = s.execute(text(f"SELECT COUNT(*) FROM {tbl}")).scalar_one()
             assert cnt == 0, f"Expected 0 rows on {tbl} without tenant context, got {cnt}"
 

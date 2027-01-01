@@ -6,6 +6,7 @@ from app.models.approval import ApprovalDecision, ApprovalRequest
 from app.models.attack import AttackResult, AttackScenario
 from app.models.audit import AuditLog, ModelConfiguration
 from app.models.gateway_v2 import (
+    AIPlatformConnection,
     ExternalAgent,
     GatewayReplayNonce,
     IntegrationConnection,
@@ -54,6 +55,7 @@ __all__ = [
     "AttackResult",
     "AuditLog",
     "ModelConfiguration",
+    "AIPlatformConnection",
     "ExternalAgent",
     "GatewayReplayNonce",
     "IntegrationConnection",

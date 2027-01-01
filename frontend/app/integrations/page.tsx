@@ -319,7 +319,12 @@ export default function IntegrationsPage() {
       title="Integrations"
       subtitle="Connect LangGraph, LangChain, Python, Node.js, and MCP agents alongside workspace OAuth and SaaS connectors"
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href="/connectors">
+            <Button variant="secondary" size="sm">
+              Connect AI Tools (MCP &amp; Platforms)
+            </Button>
+          </Link>
           <Link href="/developer-portal">
             <Button variant="secondary" size="sm">
               Developer Portal

@@ -173,6 +173,51 @@ class AgentShieldClient:
         data = self._request("GET", f"/api/v2/gateway/agent/{agent_id}")
         return AgentProfile(**data)
 
+    def get_action_status(self, action_id: str) -> Dict[str, Any]:
+        """Poll human approval and post-approval execution state for a queued action_id or tool_call_id."""
+        if not action_id or not action_id.strip():
+            raise AgentShieldValidationError("action_id cannot be empty.")
+        return self._request("GET", f"/api/v2/gateway/tool-call/{action_id.strip()}/status")
+
+    def list_mcp_tools(self) -> List[Dict[str, Any]]:
+        """Discover permitted tools from the AgentShield Remote MCP endpoint (`POST /mcp`)."""
+        res = self._request(
+            "POST",
+            "/mcp",
+            json_body={"jsonrpc": "2.0", "id": str(uuid.uuid4()), "method": "tools/list", "params": {}},
+        )
+        if "error" in res:
+            raise AgentShieldValidationError(str(res["error"].get("message", "MCP tools/list failed.")))
+        return list((res.get("result") or {}).get("tools") or [])
+
+    def call_mcp_tool(
+        self,
+        *,
+        name: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        context: Optional[Union[ToolCallContext, Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Invoke a protected tool via the AgentShield Remote MCP (`POST /mcp`) endpoint."""
+        if not name or not name.strip():
+            raise AgentShieldValidationError("MCP tool name cannot be empty.")
+        args_payload = dict(arguments or {})
+        if context is not None:
+            ctx = context if isinstance(context, ToolCallContext) else ToolCallContext(**context)
+            args_payload["_agentshield"] = ctx.model_dump()
+        res = self._request(
+            "POST",
+            "/mcp",
+            json_body={
+                "jsonrpc": "2.0",
+                "id": str(uuid.uuid4()),
+                "method": "tools/call",
+                "params": {"name": name.strip(), "arguments": args_payload},
+            },
+        )
+        if "error" in res:
+            raise AgentShieldValidationError(str(res["error"].get("message", "MCP tools/call failed.")))
+        return dict(res.get("result") or {})
+
     def execute_tool(
         self,
         *,

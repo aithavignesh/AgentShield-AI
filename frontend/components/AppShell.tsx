@@ -107,7 +107,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
         label: "Integrations",
         section: "Platform",
         icon: Plug,
-        matchPrefixes: ["/connected-services", "/developer-portal"],
+        matchPrefixes: ["/connectors", "/connected-services", "/developer-portal"],
       },
       { href: "/reports", label: "Reports & Analytics", section: "Platform", icon: BarChart3 },
       {
@@ -128,6 +128,7 @@ const QUICK_JUMP_EXTRAS: Array<{ href: string; label: string; section: string }>
   { href: "/tool-inventory", label: "Tool Inventory", section: "Agent Management" },
   { href: "/playground", label: "Agent Playground", section: "Attack Lab" },
   { href: "/provenance", label: "Provenance Explorer", section: "Activity & Audit" },
+  { href: "/connectors", label: "Connect AI Tools (MCP / Platforms)", section: "Integrations" },
   { href: "/connected-services", label: "Connected Services", section: "Integrations" },
   { href: "/developer-portal", label: "Developer Portal", section: "Integrations" },
   { href: "/profile", label: "User Profile & Security", section: "Settings" },

@@ -13,8 +13,10 @@ from app.api import (
     attacks,
     audit,
     auth,
+    connectors_platform,
     connectors_v2,
     gateway_v2,
+    mcp_server,
     monitoring_v2,
     org,
     policies,
@@ -98,9 +100,11 @@ app.add_middleware(
         "X-Agent-Token",
         "X-Request-Timestamp",
         "X-Request-Signature",
+        "X-Request-Id",
         "X-Reauth-Password",
+        "Mcp-Session-Id",
     ],
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "Mcp-Session-Id"],
     max_age=600,
 )
 
@@ -121,6 +125,8 @@ app.include_router(audit.router)
 app.include_router(settings_router.router)
 app.include_router(gateway_v2.router)
 app.include_router(connectors_v2.router)
+app.include_router(connectors_platform.router)
+app.include_router(mcp_server.router)
 app.include_router(monitoring_v2.router)
 app.include_router(v3_analytics.router)
 app.include_router(org.router)

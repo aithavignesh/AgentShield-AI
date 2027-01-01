@@ -978,6 +978,69 @@ def gateway_evaluate(
     )
 
 
+@router.get("/tool-call/{action_id}/status")
+def get_gateway_action_status(
+    action_id: str,
+    db: Session = Depends(get_db),
+    x_agent_api_key: Optional[str] = Header(default=None),
+    x_agent_token: Optional[str] = Header(default=None),
+    x_organization_id: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    """Agent-authenticated status lookup for pending human approvals and post-approval execution."""
+    agent = _authenticate_external_agent(
+        db, x_agent_api_key, authorization, x_organization_id, x_agent_token
+    )
+    tc = (
+        db.query(ToolCall)
+        .filter(
+            (ToolCall.id == action_id) | (ToolCall.action_code == action_id),
+            ToolCall.organization_id == agent.organization_id,
+        )
+        .first()
+    )
+    if not tc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Tool call not found for active tenant.",
+        )
+    if tc.external_agent_id and tc.external_agent_id != agent.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tool call belongs to a different external agent.",
+        )
+    assessment = (
+        db.query(SecurityAssessment).filter(SecurityAssessment.tool_call_id == tc.id).first()
+    )
+    approval = (
+        db.query(ApprovalRequest)
+        .filter(ApprovalRequest.tool_call_id == tc.id)
+        .order_by(ApprovalRequest.created_at.desc())
+        .first()
+    )
+    effective_decision = (
+        "ALLOW"
+        if approval and approval.status == "APPROVED" and tc.executed
+        else (approval.status if approval and approval.status != "PENDING" else (assessment.decision if assessment else tc.execution_status))
+    )
+    return {
+        "action_id": tc.action_code,
+        "tool_call_id": tc.id,
+        "agent_id": agent.id,
+        "tool_name": tc.tool_name,
+        "operation": tc.operation,
+        "decision": effective_decision,
+        "approval_request_id": approval.id if approval else None,
+        "approval_status": approval.status if approval else None,
+        "executed": bool(tc.executed),
+        "execution_status": tc.execution_status,
+        "execution_result": tc.execution_result if tc.executed else None,
+        "payload_hash": tc.payload_hash,
+        "policy_version": approval.policy_version if approval else None,
+        "reason": assessment.reason if assessment else "",
+    }
+
+
 @router.get("/actions")
 def list_gateway_actions(
     agent_id: Optional[str] = Query(default=None),

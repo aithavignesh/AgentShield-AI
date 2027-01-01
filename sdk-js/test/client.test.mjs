@@ -103,3 +103,83 @@ test("guardTool refuses to invoke local handler when gateway blocks", async () =
   assert.equal(res.decision, "BLOCK");
   assert.equal(handlerCalled, false);
 });
+
+test("JS SDK supports action status polling, MCP helpers, OpenAI tool_call wrapper, and LangChain executor", async () => {
+  let localCalled = false;
+  const client = new AgentShieldClient({
+    baseUrl: "http://localhost:8000",
+    apiKey: "ags_live_testkey",
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith("/api/v2/gateway/tool-call/ACT-55/status")) {
+        return new Response(
+          JSON.stringify({
+            action_id: "ACT-55",
+            decision: "REQUIRE_APPROVAL",
+            approval_status: "APPROVED",
+            executed: true,
+            execution_status: "EXECUTED",
+          }),
+          { status: 200 }
+        );
+      }
+      if (String(url).endsWith("/mcp")) {
+        const rpc = JSON.parse(String(init?.body ?? "{}"));
+        if (rpc.method === "tools/list") {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [{ name: "file_manager__list_files" }] } }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: 1, result: { isError: false, _meta: { decision: "ALLOW", executed: true } } }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          decision: "BLOCK",
+          executed: false,
+          execution_status: "BLOCKED",
+          reason: "Blocked delete attempt",
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  const status = await client.getActionStatus("ACT-55");
+  assert.equal(status.executed, true);
+
+  const tools = await client.listMcpTools();
+  assert.equal(tools[0].name, "file_manager__list_files");
+
+  const mcpCall = await client.callMcpTool({
+    name: "file_manager__list_files",
+    arguments: {},
+    context: { user_request: "List files" },
+  });
+  assert.equal(mcpCall._meta.decision, "ALLOW");
+
+  const blockedOpenAI = await client.handleOpenAIToolCall({
+    toolCall: { function: { name: "file_manager.delete_file", arguments: '{"filename":"secret.txt"}' } },
+    context: { user_request: "Read summary" },
+    localHandler: async () => {
+      localCalled = true;
+      return { ok: true };
+    },
+  });
+  assert.equal(blockedOpenAI.decision, "BLOCK");
+  assert.equal(localCalled, false);
+
+  const lcExec = client.asLangChainToolExecutor({
+    toolName: "file_manager",
+    operation: "delete_file",
+    localHandler: async () => {
+      localCalled = true;
+      return { ok: true };
+    },
+  });
+  const lcRes = await lcExec.execute({ filename: "secret.txt" }, { user_request: "Read summary" });
+  assert.equal(lcRes.decision, "BLOCK");
+  assert.equal(localCalled, false);
+});

@@ -111,3 +111,32 @@ class WebFetchRequest(BaseModel):
 
 class GoogleConnectRequest(BaseModel):
     provider: str = Field(pattern="^(gmail|google_drive)$")
+
+
+class PlatformConnectionCreateRequest(BaseModel):
+    platform_slug: str = Field(min_length=2, max_length=48)
+    display_name: str = Field(min_length=2, max_length=140)
+    connection_method: str = Field(
+        default="mcp_streamable_http",
+        pattern="^(mcp_streamable_http|openapi_action|function_calling|sdk_adapter|rest_api)$",
+    )
+    auth_mode: str = Field(
+        default="agent_api_key_bearer",
+        pattern="^(agent_api_key_bearer|short_lived_jwt|hmac_signed|oauth_dcr_metadata)$",
+    )
+    agent_id: Optional[str] = None
+    allowed_tools: List[str] = Field(
+        default_factory=lambda: ["email", "file_manager", "database", "web_search"]
+    )
+    allowed_operations: List[str] = Field(default_factory=list)
+    config_json: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PlatformToolsUpdateRequest(BaseModel):
+    allowed_tools: List[str] = Field(default_factory=list)
+    allowed_operations: List[str] = Field(default_factory=list)
+    auth_mode: Optional[str] = Field(
+        default=None,
+        pattern="^(agent_api_key_bearer|short_lived_jwt|hmac_signed|oauth_dcr_metadata)$",
+    )
+

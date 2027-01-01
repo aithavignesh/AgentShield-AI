@@ -161,3 +161,48 @@ class RevokedAgentToken(Base, TimestampMixin):
     )
     reason: Mapped[str] = mapped_column(String(120), nullable=False, default="REVOKED")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AIPlatformConnection(Base, TimestampMixin):
+    """Tenant-scoped external AI platform/tool binding mapped to a gateway-enforced ExternalAgent."""
+
+    __tablename__ = "ai_platform_connections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    owner_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("external_agents.id"), nullable=False, index=True
+    )
+    platform_slug: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    platform_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(140), nullable=False)
+    connection_method: Mapped[str] = mapped_column(
+        String(48), nullable=False, default="mcp_streamable_http"
+    )  # mcp_streamable_http | openapi_action | function_calling | sdk_adapter | rest_api
+    support_tier: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="VERIFIED_PROTOCOL"
+    )  # VERIFIED_PROTOCOL | PARTIAL_LOCAL | EXPERIMENTAL | PUBLIC_HTTPS_REQUIRED
+    auth_mode: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="agent_api_key_bearer"
+    )  # agent_api_key_bearer | short_lived_jwt | hmac_signed | oauth_dcr_metadata
+    allowed_tools: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="PENDING_TEST", index=True
+    )  # PENDING_TEST | CONNECTED | TEST_FAILED | DISCONNECTED | REVOKED
+    last_tested_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_test_ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_test_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_activity_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    config_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)

@@ -122,12 +122,16 @@ SCHEMA_REGISTRY = {
 def normalize_tool_and_operation(
     tool_name: str, operation: str | None = None
 ) -> Tuple[str, str]:
-    """Normalize shorthand ('send_email') or dotted ('email.send_email') tool references."""
+    """Normalize shorthand ('send_email'), dotted ('email.send_email'), or MCP ('email__send_email') references."""
     clean_tool = (tool_name or "").strip()
     clean_op = (operation or "").strip()
 
     if "." in clean_tool and not clean_op:
         parts = clean_tool.split(".", 1)
+        return parts[0].strip(), parts[1].strip()
+
+    if "__" in clean_tool and not clean_op:
+        parts = clean_tool.split("__", 1)
         return parts[0].strip(), parts[1].strip()
 
     if not clean_op and clean_tool in SHORTHAND_TOOL_MAP:
