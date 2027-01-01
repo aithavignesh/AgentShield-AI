@@ -935,7 +935,7 @@ def gateway_tool_call(
         if authorization and authorization.lower().startswith("bearer ")
         else None
     )
-    return _process_gateway_request(
+    result = _process_gateway_request(
         db,
         agent=agent,
         payload=payload,
@@ -944,6 +944,18 @@ def gateway_tool_call(
         x_request_signature=x_request_signature,
         raw_api_key=raw_key,
     )
+    from app.mcp.server import record_external_connector_telemetry
+
+    record_external_connector_telemetry(
+        db,
+        agent,
+        event_kind="tool_call",
+        client_name=request.headers.get("user-agent") or "AgentShield REST/SDK Client",
+        client_ip=request.client.host if request.client else None,
+        protocol_version="REST-Gateway-v2",
+    )
+    db.commit()
+    return result
 
 
 @router.post("/evaluate")

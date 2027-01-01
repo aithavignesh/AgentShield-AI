@@ -87,7 +87,8 @@ test.describe("AgentShield AI v7 Enterprise SOC UI", () => {
     await page.getByRole("button", { name: /Create Connector & Proceed to Verification/i }).click();
     await expect(page.getByText(/PENDING_TEST/i).first()).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: /Run Live Connection Test/i }).click();
-    await expect(page.getByText(/Verified mcp_streamable_http handshake/i).first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/PROTOCOL_VERIFIED_LOCAL/i).first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/Local mcp_streamable_http handshake & policy/i).first()).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: /Save Tool Permissions/i }).click();
     await page.getByRole("tab", { name: /Integration Activity/i }).click();
 

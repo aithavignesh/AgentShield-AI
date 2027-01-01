@@ -26,6 +26,13 @@ from app.security.tool_schemas import SCHEMA_REGISTRY, normalize_tool_and_operat
 
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
+SUPPORTED_MCP_VERSIONS = [
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+]
 
 # Complete catalog of AgentShield-mediated tool operations exposed via MCP
 MCP_TOOL_CATALOG: List[Tuple[str, str, str]] = [
@@ -189,6 +196,66 @@ def _jsonrpc_err(req_id: Any, code: int, message: str, data: Optional[Dict[str, 
     return {"jsonrpc": "2.0", "id": req_id, "error": err}
 
 
+def record_external_connector_telemetry(
+    db: Session,
+    agent: ExternalAgent,
+    *,
+    event_kind: str,
+    client_name: Optional[str] = None,
+    client_version: Optional[str] = None,
+    client_ip: Optional[str] = None,
+    protocol_version: Optional[str] = None,
+) -> None:
+    """Record genuine external HTTP MCP/Gateway client activity on bound platform connectors.
+
+    Unlike in-process self-tests (which only reach PROTOCOL_VERIFIED_LOCAL), only observed
+    external client traffic upgrades a connector to CONNECTED after tool execution occurs.
+    """
+    now = datetime.now(timezone.utc)
+    conns = (
+        db.query(AIPlatformConnection)
+        .filter(
+            AIPlatformConnection.agent_id == agent.id,
+            AIPlatformConnection.organization_id == agent.organization_id,
+        )
+        .all()
+    )
+    for conn in conns:
+        if conn.status in ("REVOKED", "DISCONNECTED"):
+            continue
+        cfg = dict(conn.config_json or {})
+        if event_kind == "handshake":
+            cfg["external_handshake_observed"] = True
+        elif event_kind == "tool_call":
+            cfg["external_tool_call_observed"] = True
+            cfg["external_call_count"] = int(cfg.get("external_call_count") or 0) + 1
+        elif event_kind == "discovery":
+            cfg["external_discovery_observed"] = True
+        if client_name and (event_kind == "handshake" or not cfg.get("last_client_name")):
+            cfg["last_client_name"] = client_name[:120]
+        if client_version:
+            cfg["last_client_version"] = client_version[:64]
+        if client_ip:
+            cfg["last_client_ip"] = client_ip[:64]
+        if protocol_version:
+            cfg["last_protocol_version"] = protocol_version[:32]
+        cfg["last_external_event_at"] = now.isoformat()
+        conn.config_json = cfg
+        conn.last_activity_at = now
+        # Strict rule: only mark CONNECTED after real external tool call was observed
+        if cfg.get("external_tool_call_observed") and conn.status in (
+            "PENDING_TEST",
+            "PROTOCOL_VERIFIED_LOCAL",
+            "TEST_FAILED",
+        ):
+            conn.status = "CONNECTED"
+            conn.last_test_ok = True
+            conn.last_test_summary = (
+                f"Live external connection verified via {cfg.get('last_client_name') or 'external client'} "
+                f"({int(cfg.get('external_call_count') or 1)} gateway-checked calls)."
+            )
+
+
 def handle_mcp_jsonrpc(
     db: Session,
     *,
@@ -198,13 +265,20 @@ def handle_mcp_jsonrpc(
     x_request_signature: Optional[str] = None,
     x_request_id: Optional[str] = None,
     raw_api_key: Optional[str] = None,
+    is_external_traffic: bool = False,
+    client_ip: Optional[str] = None,
+    user_agent: Optional[str] = None,
+    header_protocol_version: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Handle one MCP JSON-RPC 2.0 request on behalf of an authenticated ExternalAgent."""
+    from fastapi import HTTPException
     from app.api.gateway_v2 import _process_gateway_request
 
     req_id = rpc_payload.get("id")
     method = str(rpc_payload.get("method") or "").strip()
     params = rpc_payload.get("params") or {}
+    if not isinstance(params, dict):
+        return _jsonrpc_err(req_id, -32602, "MCP params must be a JSON object.")
     settings = get_settings()
 
     if rpc_payload.get("jsonrpc") != "2.0" or not method:
@@ -218,7 +292,21 @@ def handle_mcp_jsonrpc(
     ).update({"last_activity_at": now})
 
     if method == "initialize":
-        client_proto = str(params.get("protocolVersion") or MCP_PROTOCOL_VERSION)
+        client_proto = str(params.get("protocolVersion") or header_protocol_version or MCP_PROTOCOL_VERSION)
+        negotiated_proto = client_proto if client_proto in SUPPORTED_MCP_VERSIONS else MCP_PROTOCOL_VERSION
+        client_info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
+        client_name = str(client_info.get("name") or user_agent or "External MCP Client")
+        client_version = str(client_info.get("version") or "") or None
+        if is_external_traffic:
+            record_external_connector_telemetry(
+                db,
+                agent,
+                event_kind="handshake",
+                client_name=client_name,
+                client_version=client_version,
+                client_ip=client_ip,
+                protocol_version=negotiated_proto,
+            )
         db.add(
             AuditLog(
                 organization_id=agent.organization_id,
@@ -227,16 +315,25 @@ def handle_mcp_jsonrpc(
                 decision="ALLOW",
                 risk_level="LOW",
                 origin_source="SYSTEM_POLICY",
-                explanation=f"Remote MCP client initialized session for agent {agent.agent_code}.",
-                details={"agent_id": agent.id, "protocol_version": client_proto},
+                explanation=f"Remote MCP client '{client_name}' initialized session ({negotiated_proto}) for agent {agent.agent_code}.",
+                details={
+                    "agent_id": agent.id,
+                    "protocol_version": negotiated_proto,
+                    "client_name": client_name,
+                    "is_external_traffic": is_external_traffic,
+                },
             )
         )
         db.commit()
         return _jsonrpc_ok(
             req_id,
             {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {"tools": {"listChanged": False}},
+                "protocolVersion": negotiated_proto,
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {"subscribe": False, "listChanged": False},
+                    "prompts": {"listChanged": False},
+                },
                 "serverInfo": {
                     "name": f"{settings.APP_NAME} Remote MCP Gateway",
                     "version": "2.0.0",
@@ -254,6 +351,12 @@ def handle_mcp_jsonrpc(
     if method == "ping":
         return _jsonrpc_ok(req_id, {"status": "ok", "agent_code": agent.agent_code})
 
+    if method == "resources/list":
+        return _jsonrpc_ok(req_id, {"resources": []})
+
+    if method == "prompts/list":
+        return _jsonrpc_ok(req_id, {"prompts": []})
+
     if method == "tools/list":
         # Check if any active connector specifies a stricter tool subset
         conn = (
@@ -269,6 +372,15 @@ def handle_mcp_jsonrpc(
         tools = list_permitted_mcp_tools(
             db, agent, tool_filter=(conn.allowed_tools if conn and conn.allowed_tools else None)
         )
+        if is_external_traffic:
+            record_external_connector_telemetry(
+                db,
+                agent,
+                event_kind="discovery",
+                client_name=user_agent,
+                client_ip=client_ip,
+                protocol_version=header_protocol_version,
+            )
         db.add(
             AuditLog(
                 organization_id=agent.organization_id,
@@ -313,7 +425,10 @@ def handle_mcp_jsonrpc(
                 f"Tool '{mcp_tool_name}' is not registered in the AgentShield MCP gateway.",
             )
 
-        raw_args = dict(params.get("arguments") or {})
+        raw_args_val = params.get("arguments")
+        if raw_args_val is not None and not isinstance(raw_args_val, dict):
+            return _jsonrpc_err(req_id, -32602, "Tool 'arguments' must be a JSON object.")
+        raw_args = dict(raw_args_val or {})
         shield_ctx_raw = raw_args.pop("_agentshield", None)
         shield_ctx = shield_ctx_raw if isinstance(shield_ctx_raw, dict) else {}
 
@@ -397,15 +512,66 @@ def handle_mcp_jsonrpc(
             ),
         )
 
-        gw_result = _process_gateway_request(
-            db,
-            agent=agent,
-            payload=gateway_req,
-            execute_if_allowed=True,
-            x_request_timestamp=x_request_timestamp,
-            x_request_signature=x_request_signature,
-            raw_api_key=raw_api_key,
-        )
+        try:
+            gw_result = _process_gateway_request(
+                db,
+                agent=agent,
+                payload=gateway_req,
+                execute_if_allowed=True,
+                x_request_timestamp=x_request_timestamp,
+                x_request_signature=x_request_signature,
+                raw_api_key=raw_api_key,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            # Fail closed on unexpected internal errors
+            db.rollback()
+            db.add(
+                AuditLog(
+                    organization_id=agent.organization_id,
+                    event_type="MCP_GATEWAY_FAIL_CLOSED",
+                    actor_user_id=agent.owner_user_id,
+                    tool_name=tool_name,
+                    operation=operation,
+                    decision="BLOCK",
+                    risk_level="CRITICAL",
+                    origin_source="SYSTEM_POLICY",
+                    explanation=f"Fail-closed BLOCK triggered in Remote MCP due to gateway error: {type(exc).__name__}",
+                    details={"agent_id": agent.id},
+                )
+            )
+            db.commit()
+            return _jsonrpc_ok(
+                req_id,
+                {
+                    "isError": True,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(
+                                {
+                                    "decision": "BLOCK",
+                                    "executed": False,
+                                    "reason": "Gateway evaluation failed closed; protected tool did not execute.",
+                                }
+                            ),
+                        }
+                    ],
+                    "_meta": {"decision": "BLOCK", "executed": False},
+                },
+            )
+
+        if is_external_traffic:
+            record_external_connector_telemetry(
+                db,
+                agent,
+                event_kind="tool_call",
+                client_name=user_agent,
+                client_ip=client_ip,
+                protocol_version=header_protocol_version,
+            )
+            db.commit()
 
         decision = gw_result.get("decision", "BLOCK")
         raw_exec_result = gw_result.get("execution_result")

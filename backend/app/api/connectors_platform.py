@@ -20,8 +20,16 @@ from app.api.deps import assert_same_tenant, get_current_user, require_tenant_id
 from app.api.gateway_v2 import _next_agent_code
 from app.core.security import generate_agent_api_key, hash_api_key
 from app.database.session import get_db
-from app.mcp.server import handle_mcp_jsonrpc, list_permitted_mcp_tools
-from app.models import AIPlatformConnection, AuditLog, ExternalAgent, SecurityEvent, ToolCall, User
+from app.mcp.server import SUPPORTED_MCP_VERSIONS, handle_mcp_jsonrpc, list_permitted_mcp_tools
+from app.models import (
+    AIPlatformConnection,
+    AuditLog,
+    ExternalAgent,
+    Organization,
+    SecurityEvent,
+    ToolCall,
+    User,
+)
 from app.monitoring.event_bus import MonitoringService
 from app.schemas.v2 import PlatformConnectionCreateRequest, PlatformToolsUpdateRequest
 from app.security.gateway import SecurityGateway
@@ -35,12 +43,14 @@ PLATFORM_CATALOG: List[Dict[str, Any]] = [
         "category": "Remote MCP & LLM Platform",
         "connection_methods": ["mcp_streamable_http", "rest_api"],
         "default_method": "mcp_streamable_http",
-        "support_tier": "VERIFIED_PROTOCOL",
-        "support_label": "Protocol Verified (Streamable HTTP MCP)",
+        "support_tier": "PARTIALLY_VERIFIED",
+        "verification_status": "PARTIALLY_VERIFIED",
+        "verification_label": "Partially Verified (Claude Code & Local MCP Ready · Claude.ai Web Requires HTTPS)",
+        "support_label": "Streamable HTTP MCP (`2025-03-26` .. `2026-07-28`) + RFC 9728 Metadata",
         "auth_modes": ["agent_api_key_bearer", "short_lived_jwt", "oauth_dcr_metadata"],
-        "summary": "Connect Claude.ai custom connectors, Claude Code CLI, or Anthropic Messages API MCP servers directly to AgentShield `/mcp`.",
-        "requirements": "Claude Code CLI (`claude mcp add --transport http`) works immediately on localhost/LAN; Claude.ai web Workspace Connectors require public HTTPS + Pro/Team/Enterprise.",
-        "limitations": "Local private network URLs are unreachable from Anthropic cloud infrastructure without HTTPS ingress or tunnel.",
+        "summary": "Connect Claude Code CLI (`claude mcp add --transport http`), Claude Desktop MCP, or Claude.ai custom workspace connectors to AgentShield `/mcp`.",
+        "requirements": "Claude Code works immediately on localhost/LAN; Claude.ai web Customize > Connectors requires public HTTPS on port 443 and Anthropic plan eligibility.",
+        "limitations": "Anthropic cloud cannot reach private localhost URLs without HTTPS ingress; live Claude cloud end-to-end call is unverified without Anthropic workspace credentials & public HTTPS.",
         "official_docs_url": "https://platform.claude.com/docs",
     },
     {
@@ -49,26 +59,30 @@ PLATFORM_CATALOG: List[Dict[str, Any]] = [
         "category": "Remote MCP & Custom GPT Actions",
         "connection_methods": ["mcp_streamable_http", "openapi_action", "function_calling", "sdk_adapter"],
         "default_method": "mcp_streamable_http",
-        "support_tier": "PARTIAL_LOCAL",
-        "support_label": "Protocol Verified + OpenAPI Export (Public HTTPS for Cloud)",
+        "support_tier": "PARTIALLY_VERIFIED",
+        "verification_status": "PARTIALLY_VERIFIED",
+        "verification_label": "Partially Verified (Local SDK Wrapper Verified · ChatGPT Cloud Requires Public HTTPS)",
+        "support_label": "MCP Streamable HTTP + OpenAPI 3.1 GPT Action Export + `handleOpenAIToolCall`",
         "auth_modes": ["agent_api_key_bearer", "short_lived_jwt"],
-        "summary": "Connect via OpenAI Responses API `type: 'mcp'`, export an OpenAPI 3.1 GPT Action schema, or intercept `tool_calls` using `handleOpenAIToolCall`.",
-        "requirements": "ChatGPT Custom GPT Actions and OpenAI server-side MCP require public HTTPS (`server_url`) or OpenAI Secure MCP Tunnel.",
-        "limitations": "Server-side OpenAI cloud calls cannot hit localhost without tunneling; local OpenAI SDK function-calling wrappers work offline cleanly.",
+        "summary": "Connect ChatGPT Developer Mode custom MCP connectors, OpenAI Responses API `type: 'mcp'`, OpenAPI GPT Actions, or intercept `tool_calls` with Python/JS SDKs.",
+        "requirements": "OpenAI Developer Mode MCP & GPT Actions require public HTTPS `server_url` and OpenAI workspace access; local OpenAI SDK wrapper works locally.",
+        "limitations": "Cloud ChatGPT/OpenAI Responses `type: 'mcp'` cannot call localhost directly; cloud ChatGPT roundtrip not externally tested without OpenAI API/workspace credentials + public HTTPS.",
         "official_docs_url": "https://platform.openai.com/docs",
     },
     {
         "slug": "gemini",
-        "name": "Google Gemini & Vertex AI",
+        "name": "Google Gemini & Vertex AI / Gemini CLI",
         "category": "Function Calling, Gemini CLI MCP & OpenAPI",
         "connection_methods": ["mcp_streamable_http", "function_calling", "openapi_action"],
         "default_method": "function_calling",
-        "support_tier": "PARTIAL_LOCAL",
-        "support_label": "Gemini CLI MCP + Function Declarations Export",
+        "support_tier": "PARTIALLY_VERIFIED",
+        "verification_status": "PARTIALLY_VERIFIED",
+        "verification_label": "Partially Verified (Gemini Function Declarations Verified · Consumer Web Chat Unsupported)",
+        "support_label": "Gemini CLI `mcp.json` + `function_declarations` Schema Export + Gateway Proxy",
         "auth_modes": ["agent_api_key_bearer", "short_lived_jwt"],
-        "summary": "Bind Gemini CLI (`mcp.json`) to `/mcp` or export Gemini `function_declarations` / OpenAPI specs routed back through `/api/v2/gateway/tool-call`.",
-        "requirements": "Gemini API / Vertex AI SDK code or Gemini CLI on localhost/cloud.",
-        "limitations": "Consumer Gemini web chat does not offer custom third-party MCP server plugins; supported via Gemini API, Vertex AI, and Gemini CLI.",
+        "summary": "Bind Gemini CLI (`mcp.json`) to `/mcp` or execute Gemini API / Vertex AI `function_declarations` safely through `/api/v2/gateway/tool-call`.",
+        "requirements": "Gemini CLI, Google GenAI SDK (`google-genai`), or Vertex AI project credentials.",
+        "limitations": "Consumer Gemini web chat does NOT support connecting arbitrary third-party Remote MCP endpoints; only Gemini CLI / Gemini API / Vertex AI are supported.",
         "official_docs_url": "https://cloud.google.com/vertex-ai/generative-ai/docs",
     },
     {
@@ -77,12 +91,14 @@ PLATFORM_CATALOG: List[Dict[str, Any]] = [
         "category": "Enterprise Agent & Power Platform",
         "connection_methods": ["mcp_streamable_http", "openapi_action"],
         "default_method": "mcp_streamable_http",
-        "support_tier": "PARTIAL_LOCAL",
-        "support_label": "Native MCP + OpenAPI Custom Connector Schema",
+        "support_tier": "PARTIALLY_VERIFIED",
+        "verification_status": "PARTIALLY_VERIFIED",
+        "verification_label": "Partially Verified (Protocol & OpenAPI Validated · Requires Power Platform HTTPS)",
+        "support_label": "Native MCP Tool Schema + Power Platform OpenAPI 3.1 Custom Connector",
         "auth_modes": ["agent_api_key_bearer", "short_lived_jwt"],
-        "summary": "Attach AgentShield `/mcp` via Copilot Studio Generative Orchestration or import generated OpenAPI 3.1 YAML/JSON as a Power Platform Custom Connector.",
-        "requirements": "Microsoft Copilot Studio license + HTTPS endpoint reachable by Power Platform.",
-        "limitations": "Requires public HTTPS deployment and Power Platform DLP allowance for custom connectors.",
+        "summary": "Attach AgentShield `/mcp` as a Copilot Studio MCP tool or import the exported OpenAPI 3.1 spec into Power Platform.",
+        "requirements": "Microsoft Copilot Studio tenant, Power Platform DLP permission, and publicly reachable HTTPS endpoint.",
+        "limitations": "Cloud Power Platform cannot reach localhost; live Microsoft 365 / Teams Copilot execution was not tested without Microsoft cloud tenant credentials.",
         "official_docs_url": "https://learn.microsoft.com/en-us/microsoft-copilot-studio/",
     },
     {
@@ -91,12 +107,14 @@ PLATFORM_CATALOG: List[Dict[str, Any]] = [
         "category": "Custom MCP Connector",
         "connection_methods": ["mcp_streamable_http", "function_calling"],
         "default_method": "mcp_streamable_http",
-        "support_tier": "PARTIAL_LOCAL",
-        "support_label": "Custom MCP HTTP Connector + Agents API",
+        "support_tier": "PARTIALLY_VERIFIED",
+        "verification_status": "PARTIALLY_VERIFIED",
+        "verification_label": "Partially Verified (MCP Transport Ready · Le Chat Cloud Requires HTTPS)",
+        "support_label": "Custom MCP HTTP Connector + Mistral Agents API Wrapper",
         "auth_modes": ["agent_api_key_bearer", "short_lived_jwt"],
-        "summary": "Register AgentShield `/mcp` as a Custom MCP Connector in Mistral Le Chat / Mistral Studio or invoke via Mistral Agents SDK tool wrappers.",
-        "requirements": "Mistral Studio / Le Chat custom connector URL.",
-        "limitations": "Cloud Le Chat cannot access non-routable localhost URLs without public HTTPS ingress.",
+        "summary": "Register AgentShield `/mcp` as a custom connector in Mistral Le Chat / AI Studio (`client.beta.connectors.create`) or wrap Agents SDK tool calls.",
+        "requirements": "Mistral Studio / Le Chat custom connector HTTPS URL and Mistral account.",
+        "limitations": "Mistral cloud cannot access localhost; live Mistral Le Chat invocation not executed without Mistral cloud API/workspace credentials.",
         "official_docs_url": "https://docs.mistral.ai/",
     },
     {
@@ -105,12 +123,14 @@ PLATFORM_CATALOG: List[Dict[str, Any]] = [
         "category": "Developer MCP Clients",
         "connection_methods": ["mcp_streamable_http"],
         "default_method": "mcp_streamable_http",
-        "support_tier": "VERIFIED_PROTOCOL",
-        "support_label": "Fully Supported on Localhost & Remote",
+        "support_tier": "VERIFIED",
+        "verification_status": "VERIFIED",
+        "verification_label": "Verified Wire Protocol (Localhost & Remote MCP Streamable HTTP)",
+        "support_label": "Works Directly Over Localhost / LAN Streamable HTTP MCP",
         "auth_modes": ["agent_api_key_bearer", "short_lived_jwt"],
-        "summary": "Drop-in `mcpServers` JSON snippet exposing only policy-approved AgentShield tools inside developer IDEs.",
-        "requirements": "Any MCP Streamable HTTP capable IDE or desktop client.",
-        "limitations": "Only tools exposed via AgentShield `/mcp` are mediated; native editor shell tools remain outside AgentShield.",
+        "summary": "Drop-in `mcpServers` JSON snippet exposing only policy-approved AgentShield tools inside VS Code, Cursor, Windsurf, or Claude Desktop.",
+        "requirements": "Any MCP Streamable HTTP capable IDE/desktop client (`URL + Bearer Header`).",
+        "limitations": "Only tools invoked via the AgentShield MCP server pass through SecurityGateway; native editor terminal/filesystem extensions bypass AgentShield unless disabled.",
         "official_docs_url": "https://modelcontextprotocol.io",
     },
     {
@@ -119,12 +139,14 @@ PLATFORM_CATALOG: List[Dict[str, Any]] = [
         "category": "Python Agent Framework",
         "connection_methods": ["sdk_adapter"],
         "default_method": "sdk_adapter",
-        "support_tier": "VERIFIED_PROTOCOL",
-        "support_label": "Fully Tested Adapter (Python SDK)",
+        "support_tier": "VERIFIED",
+        "verification_status": "VERIFIED",
+        "verification_label": "Verified End-to-End (Python SDK + Live External Agent Demo)",
+        "support_label": "`as_langgraph_tool` & `AgentShieldToolNode` Fail-Closed Runtime",
         "auth_modes": ["agent_api_key_bearer", "short_lived_jwt", "hmac_signed"],
-        "summary": "Wrap LangGraph nodes and tools via `as_langgraph_tool` and `AgentShieldToolNode` with fail-closed blocking.",
+        "summary": "Wrap LangGraph nodes and tools via `as_langgraph_tool` and `AgentShieldToolNode` with fail-closed blocking and approval status polling.",
         "requirements": "`pip install -e ./agentshield_sdk` + LangGraph application.",
-        "limitations": "Unwrapped direct Python tool invocations are not intercepted.",
+        "limitations": "Enforcement guarantees apply only to nodes/tools wrapped through AgentShield adapters; raw unwrapped Python callables are not intercepted.",
         "official_docs_url": "/developer-portal?tab=langgraph",
     },
     {
@@ -133,12 +155,14 @@ PLATFORM_CATALOG: List[Dict[str, Any]] = [
         "category": "Multi-Framework Adapters",
         "connection_methods": ["sdk_adapter"],
         "default_method": "sdk_adapter",
-        "support_tier": "VERIFIED_PROTOCOL",
-        "support_label": "Fully Tested Python & Node.js Adapters",
+        "support_tier": "VERIFIED",
+        "verification_status": "VERIFIED",
+        "verification_label": "Verified End-to-End (Python & Node.js SDK Adapter Parity)",
+        "support_label": "`as_langchain_tool`, `as_crewai_tool`, `as_autogen_function`, `asLangChainToolExecutor`",
         "auth_modes": ["agent_api_key_bearer", "short_lived_jwt", "hmac_signed"],
-        "summary": "Native guarded wrappers (`as_langchain_tool`, `as_crewai_tool`, `as_autogen_function`, `asVercelAITool`, `asLangChainToolExecutor`).",
+        "summary": "Fail-closed guarded tool wrappers across Python and Node.js agent frameworks validating every call before local or sandboxed execution.",
         "requirements": "`agentshield-sdk` (Python) or `@agentshield/sdk` (Node.js/TypeScript).",
-        "limitations": "Requires developers to register the AgentShield-wrapped tool instead of raw OS/HTTP functions.",
+        "limitations": "Requires developers to bind the AgentShield-wrapped tool instead of raw OS/HTTP functions.",
         "official_docs_url": "/developer-portal?tab=langchain",
     },
     {
@@ -147,13 +171,47 @@ PLATFORM_CATALOG: List[Dict[str, Any]] = [
         "category": "Developer SDKs & HTTP Gateway",
         "connection_methods": ["rest_api", "sdk_adapter"],
         "default_method": "rest_api",
-        "support_tier": "VERIFIED_PROTOCOL",
-        "support_label": "Fully Tested Gateway v2 Parity",
+        "support_tier": "VERIFIED",
+        "verification_status": "VERIFIED",
+        "verification_label": "Verified End-to-End (Signed HTTP + Live Python & Node Subprocess Tests)",
+        "support_label": "Gateway v2 `POST /api/v2/gateway/tool-call` + HMAC + Replay + Polling",
         "auth_modes": ["agent_api_key_bearer", "short_lived_jwt", "hmac_signed"],
-        "summary": "Direct HTTPS `POST /api/v2/gateway/tool-call` with replay protection, HMAC signatures, and approval status polling.",
+        "summary": "Direct HTTPS `POST /api/v2/gateway/tool-call` with replay protection, HMAC-SHA256 signatures, short-lived tokens, and approval status polling.",
         "requirements": "Any HTTP client or AgentShield SDK.",
         "limitations": "Enforcement applies strictly to gateway-routed tool calls.",
         "official_docs_url": "/developer-portal?tab=rest",
+    },
+    {
+        "slug": "local_ollama",
+        "name": "Local LLM / Ollama Function-Calling Bridge",
+        "category": "Experimental Self-Hosted LLM Bridge",
+        "connection_methods": ["function_calling", "mcp_streamable_http"],
+        "default_method": "function_calling",
+        "support_tier": "EXPERIMENTAL",
+        "verification_status": "EXPERIMENTAL",
+        "verification_label": "Experimental (Requires Running Local Ollama Daemon + Tool-Capable Model)",
+        "support_label": "OpenAI-Compatible Local Tool-Call Interception (`handleOpenAIToolCall`)",
+        "auth_modes": ["agent_api_key_bearer", "short_lived_jwt"],
+        "summary": "Route local Ollama / vLLM tool_calls payloads through AgentShield Python or JS SDKs before executing workspace actions.",
+        "requirements": "Running Ollama daemon on port 11434 with a pulled function-calling model (e.g. llama3.1 / qwen2.5).",
+        "limitations": "Experimental: Ollama daemon was offline on this host during validation; tool reliability depends on local model JSON adherence while SecurityGateway still deterministically blocks unauthorized calls.",
+        "official_docs_url": "/developer-portal",
+    },
+    {
+        "slug": "consumer_web_chat",
+        "name": "Consumer Web AI Apps (Gemini Web / Unconfigured Free Tiers)",
+        "category": "Unsupported Integration Surface",
+        "connection_methods": [],
+        "default_method": "",
+        "support_tier": "UNSUPPORTED",
+        "verification_status": "UNSUPPORTED",
+        "verification_label": "Unsupported (Vendor Does Not Expose Custom MCP/Action Hooks)",
+        "support_label": "Not Supported by Upstream Product — Use API, CLI, or SDK Instead",
+        "auth_modes": [],
+        "summary": "Public consumer web chat interfaces that lack custom remote MCP / OpenAPI Action support cannot route tool execution through AgentShield.",
+        "requirements": "Upgrade to API / CLI / Developer / Enterprise Connector workflows (Gemini CLI, Claude Code, OpenAI Responses, or Copilot Studio).",
+        "limitations": "Unsupported by vendor platform architecture; do not attempt unsupported browser scraping.",
+        "official_docs_url": "/integrations",
     },
 ]
 
@@ -177,26 +235,117 @@ def _sync_agent_tool_scopes(
         agent.allowed_operations = [t.strip() for t in allowed_tools if "." in t]
 
 
+_PROTOCOL_LABEL_BY_METHOD = {
+    "mcp_streamable_http": f"MCP Streamable HTTP ({', '.join(SUPPORTED_MCP_VERSIONS[:3])})",
+    "openapi_action": "OpenAPI 3.1 + REST Gateway v2",
+    "function_calling": "JSON Function Declarations -> Gateway v2",
+    "sdk_adapter": "AgentShield SDK v2 (Fail-Closed Adapter)",
+    "rest_api": "REST Gateway v2 + Optional HMAC-SHA256",
+}
+
+
+def _derive_auth_status(agent: Optional[ExternalAgent]) -> str:
+    if not agent:
+        return "MISSING"
+    if agent.execution_state == "REVOKED" or agent.status == "REVOKED":
+        return "REVOKED"
+    if agent.status != "ACTIVE":
+        return agent.status
+    if agent.api_key_expires_at is not None:
+        exp = (
+            agent.api_key_expires_at
+            if agent.api_key_expires_at.tzinfo
+            else agent.api_key_expires_at.replace(tzinfo=timezone.utc)
+        )
+        if datetime.now(timezone.utc) > exp:
+            return "EXPIRED"
+    return "ACTIVE"
+
+
 def _serialize_connection(
     conn: AIPlatformConnection,
     agent: Optional[ExternalAgent],
     base_url: str,
+    *,
+    db: Optional[Session] = None,
 ) -> Dict[str, Any]:
+    cfg = dict(conn.config_json or {})
+    org_name: Optional[str] = None
+    policy_status: Optional[Dict[str, Any]] = None
+    permitted_tools_detail: List[Dict[str, Any]] = []
+
+    org = None
+    if db is not None:
+        if conn.organization_id:
+            org = db.query(Organization).filter(Organization.id == conn.organization_id).first()
+            org_name = org.name if org else None
+        policy = SecurityGateway.get_active_policy(db, organization_id=conn.organization_id)
+        if policy:
+            ai_enabled = bool(
+                (org.settings_json or {}).get("ai_threat_detection_enabled", True) if org else True
+            )
+            policy_status = {
+                "name": policy.name,
+                "version": policy.version,
+                "enforcement_mode": "FAIL_CLOSED" if policy.fail_closed else "PERMISSIVE",
+                "ai_threat_detection_enabled": ai_enabled,
+            }
+        if agent:
+            tools = list_permitted_mcp_tools(db, agent, tool_filter=conn.allowed_tools)
+            permitted_tools_detail = [
+                {
+                    "mcp_name": t["name"],
+                    "tool": t.get("annotations", {}).get("canonicalTool"),
+                    "operation": t.get("annotations", {}).get("canonicalOperation"),
+                    "read_only": bool(t.get("annotations", {}).get("readOnlyHint")),
+                    "destructive": bool(t.get("annotations", {}).get("destructiveHint")),
+                }
+                for t in tools
+            ]
+
+    verification_status = (
+        "EXTERNAL_VERIFIED"
+        if conn.status == "CONNECTED"
+        else "LOCAL_PROTOCOL_VERIFIED"
+        if conn.status == "PROTOCOL_VERIFIED_LOCAL"
+        else "FAILED"
+        if conn.status == "TEST_FAILED"
+        else conn.status
+    )
+
     return {
         "id": conn.id,
         "organization_id": conn.organization_id,
+        "organization_name": org_name,
         "agent_id": conn.agent_id,
         "agent_code": agent.agent_code if agent else None,
         "agent_name": agent.name if agent else None,
         "agent_status": agent.status if agent else "UNKNOWN",
+        "auth_status": _derive_auth_status(agent),
+        "key_expires_at": agent.api_key_expires_at.isoformat() if agent and agent.api_key_expires_at else None,
         "api_key_prefix": agent.api_key_prefix if agent else None,
         "platform_slug": conn.platform_slug,
         "platform_name": conn.platform_name,
         "display_name": conn.display_name,
         "connection_method": conn.connection_method,
+        "supported_protocol": _PROTOCOL_LABEL_BY_METHOD.get(conn.connection_method, conn.connection_method),
         "support_tier": conn.support_tier,
+        "verification_status": verification_status,
         "auth_mode": conn.auth_mode,
         "allowed_tools": conn.allowed_tools or [],
+        "permitted_tools_detail": permitted_tools_detail,
+        "policy_status": policy_status,
+        "external_telemetry": {
+            "handshake_observed": bool(cfg.get("external_handshake_observed")),
+            "discovery_observed": bool(cfg.get("external_discovery_observed")),
+            "tool_call_observed": bool(cfg.get("external_tool_call_observed")),
+            "client_name": cfg.get("last_client_name"),
+            "client_version": cfg.get("last_client_version"),
+            "client_ip": cfg.get("last_client_ip"),
+            "last_protocol_version": cfg.get("last_protocol_version"),
+            "last_external_event_at": cfg.get("last_external_event_at"),
+            "external_call_count": int(cfg.get("external_call_count") or 0),
+        },
         "status": conn.status,
         "last_tested_at": conn.last_tested_at.isoformat() if conn.last_tested_at else None,
         "last_test_ok": bool(conn.last_test_ok),
@@ -237,7 +386,7 @@ def list_platform_connections(
     items = []
     for c in conns:
         ag = db.query(ExternalAgent).filter(ExternalAgent.id == c.agent_id).first()
-        items.append(_serialize_connection(c, ag, base_url))
+        items.append(_serialize_connection(c, ag, base_url, db=db))
     return {"total": len(items), "items": items}
 
 
@@ -254,6 +403,11 @@ def create_platform_connection(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Unknown platform_slug '{payload.platform_slug}'.",
+        )
+    if spec.get("verification_status") == "UNSUPPORTED" or not spec["connection_methods"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Platform '{spec['name']}' is unsupported for direct AgentShield integration: {spec.get('limitations', '')}",
         )
     if payload.connection_method not in spec["connection_methods"]:
         raise HTTPException(
@@ -333,7 +487,7 @@ def create_platform_connection(
     )
     db.commit()
     db.refresh(conn)
-    out = _serialize_connection(conn, agent, base_url)
+    out = _serialize_connection(conn, agent, base_url, db=db)
     if issued_api_key:
         out["issued_api_key"] = issued_api_key
     return out
@@ -422,14 +576,21 @@ def test_platform_connection(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=conn.last_test_summary)
 
     discovered_tools = (list_res.get("result") or {}).get("tools") or []
-    conn.status = "CONNECTED"
+    cfg = dict(conn.config_json or {})
+    conn.status = "CONNECTED" if cfg.get("external_tool_call_observed") else "PROTOCOL_VERIFIED_LOCAL"
     conn.last_tested_at = now
     conn.last_test_ok = True
     conn.last_activity_at = now
-    conn.last_test_summary = (
-        f"Verified {conn.connection_method} handshake & policy '{policy.name}' (v{policy.version}); "
-        f"{len(discovered_tools)} protected MCP tools permitted."
-    )
+    if conn.status == "CONNECTED":
+        conn.last_test_summary = (
+            f"Local probe passed ({conn.connection_method}, policy '{policy.name}' v{policy.version}); "
+            f"live external traffic already verified ({int(cfg.get('external_call_count') or 1)} calls, {len(discovered_tools)} MCP tools)."
+        )
+    else:
+        conn.last_test_summary = (
+            f"Local {conn.connection_method} handshake & policy '{policy.name}' (v{policy.version}) verified "
+            f"({len(discovered_tools)} permitted MCP tools). Awaiting real external client connection & tool call to mark CONNECTED."
+        )
     db.add(
         AuditLog(
             organization_id=tenant_id,
@@ -439,13 +600,18 @@ def test_platform_connection(
             risk_level="LOW",
             origin_source="SYSTEM_POLICY",
             explanation=conn.last_test_summary,
-            details={"connection_id": conn.id, "agent_id": agent.id, "discovered_tools": len(discovered_tools)},
+            details={
+                "connection_id": conn.id,
+                "agent_id": agent.id,
+                "discovered_tools": len(discovered_tools),
+                "resulting_status": conn.status,
+            },
         )
     )
     db.commit()
     db.refresh(conn)
     base_url = str(request.base_url).rstrip("/")
-    out = _serialize_connection(conn, agent, base_url)
+    out = _serialize_connection(conn, agent, base_url, db=db)
     out["discovered_tool_names"] = [t["name"] for t in discovered_tools]
     return out
 
@@ -484,7 +650,7 @@ def update_connector_tools(
     )
     db.commit()
     db.refresh(conn)
-    return _serialize_connection(conn, agent, str(request.base_url).rstrip("/"))
+    return _serialize_connection(conn, agent, str(request.base_url).rstrip("/"), db=db)
 
 
 @router.post("/connections/{connection_id}/disconnect")
@@ -522,7 +688,7 @@ def disconnect_platform_connection(
     )
     db.commit()
     db.refresh(conn)
-    return _serialize_connection(conn, agent, str(request.base_url).rstrip("/"))
+    return _serialize_connection(conn, agent, str(request.base_url).rstrip("/"), db=db)
 
 
 @router.post("/connections/{connection_id}/revoke")
@@ -575,7 +741,7 @@ def revoke_platform_connection(
     )
     db.commit()
     db.refresh(conn)
-    return _serialize_connection(conn, agent, str(request.base_url).rstrip("/"))
+    return _serialize_connection(conn, agent, str(request.base_url).rstrip("/"), db=db)
 
 
 @router.get("/connections/{connection_id}/activity")

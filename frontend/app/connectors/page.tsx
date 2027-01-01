@@ -49,6 +49,8 @@ interface PlatformCatalogItem {
   connection_methods: string[];
   default_method: string;
   support_tier: string;
+  verification_status: string;
+  verification_label: string;
   support_label: string;
   auth_modes: string[];
   summary: string;
@@ -60,18 +62,47 @@ interface PlatformCatalogItem {
 interface PlatformConnectionItem {
   id: string;
   organization_id: string | null;
+  organization_name: string | null;
   agent_id: string;
   agent_code: string | null;
   agent_name: string | null;
   agent_status: string;
+  auth_status: string;
+  key_expires_at: string | null;
   api_key_prefix: string | null;
   platform_slug: string;
   platform_name: string;
   display_name: string;
   connection_method: string;
+  supported_protocol: string;
   support_tier: string;
+  verification_status: string;
   auth_mode: string;
   allowed_tools: string[];
+  permitted_tools_detail: Array<{
+    mcp_name: string;
+    tool: string | null;
+    operation: string | null;
+    read_only: boolean;
+    destructive: boolean;
+  }>;
+  policy_status: {
+    name: string;
+    version: number;
+    enforcement_mode: string;
+    ai_threat_detection_enabled: boolean;
+  } | null;
+  external_telemetry: {
+    handshake_observed: boolean;
+    discovery_observed: boolean;
+    tool_call_observed: boolean;
+    client_name: string | null;
+    client_version: string | null;
+    client_ip: string | null;
+    last_protocol_version: string | null;
+    last_external_event_at: string | null;
+    external_call_count: number;
+  };
   status: string;
   last_tested_at: string | null;
   last_test_ok: boolean;
@@ -245,8 +276,13 @@ export default function ConnectorsDashboardPage() {
       connectionsQuery.refetch();
       activityQuery.refetch();
       toast({
-        title: "Live MCP & Gateway Probe Passed",
-        description: res.last_test_summary || "Connection verified and marked CONNECTED.",
+        title:
+          res.status === "CONNECTED"
+            ? "External Client & Gateway Verified (CONNECTED)"
+            : "Local Protocol Probe Passed (PROTOCOL_VERIFIED_LOCAL)",
+        description:
+          res.last_test_summary ||
+          "Local handshake verified; external client traffic will mark this CONNECTED.",
         kind: "success",
       });
     },
@@ -334,7 +370,10 @@ export default function ConnectorsDashboardPage() {
     setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
   };
 
-  const verifiedCount = connections.filter((c) => c.status === "CONNECTED" && c.last_test_ok).length;
+  const externalVerifiedCount = connections.filter((c) => c.status === "CONNECTED").length;
+  const localVerifiedCount = connections.filter(
+    (c) => c.status === "PROTOCOL_VERIFIED_LOCAL"
+  ).length;
   const pendingOrFailed = connections.filter(
     (c) => c.status === "PENDING_TEST" || c.status === "TEST_FAILED"
   ).length;
@@ -435,16 +474,16 @@ export default function ConnectorsDashboardPage() {
           tone="primary"
         />
         <MetricTile
-          label="Verified Connections"
-          value={verifiedCount}
-          sublabel="Passed live MCP/Gateway probe"
+          label="External Verified"
+          value={externalVerifiedCount}
+          sublabel={`${localVerifiedCount} local protocol-verified`}
           icon={<CheckCircle2 className="h-4 w-4" />}
           tone="success"
         />
         <MetricTile
-          label="Pending / Failed Probes"
+          label="Pending / Failed"
           value={pendingOrFailed}
-          sublabel="Never marked connected until tested"
+          sublabel="Never CONNECTED without external traffic"
           icon={<ShieldAlert className="h-4 w-4" />}
           tone={pendingOrFailed > 0 ? "warning" : "neutral"}
         />
@@ -614,13 +653,23 @@ export default function ConnectorsDashboardPage() {
                     <h2 className="text-sm font-semibold text-foreground">{p.name}</h2>
                     <p className="text-[11px] text-muted">{p.category}</p>
                   </div>
-                  <DecisionBadge
-                    decision={p.support_tier === "VERIFIED_PROTOCOL" ? "ACTIVE" : "REQUIRE_APPROVAL"}
-                  />
+                  <span
+                    className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                      p.verification_status === "VERIFIED"
+                        ? "border-[#15803D]/30 bg-[#15803D]/10 text-[#15803D] dark:text-[#4ade80]"
+                        : p.verification_status === "PARTIALLY_VERIFIED"
+                          ? "border-[#D97706]/35 bg-[#D97706]/10 text-[#D97706] dark:text-[#fbbf24]"
+                          : p.verification_status === "EXPERIMENTAL"
+                            ? "border-[#2563EB]/30 bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60a5fa]"
+                            : "border-[#DC2626]/30 bg-[#DC2626]/10 text-[#DC2626] dark:text-[#f87171]"
+                    }`}
+                  >
+                    {p.verification_status.replace(/_/g, " ")}
+                  </span>
                 </div>
                 <p className="text-xs leading-relaxed text-muted">{p.summary}</p>
                 <div className="rounded-md border border-border bg-surface-subtle p-2.5 text-[11px]">
-                  <p className="font-semibold text-foreground">{p.support_label}</p>
+                  <p className="font-semibold text-foreground">{p.verification_label || p.support_label}</p>
                   <p className="mt-1 text-muted">{p.limitations}</p>
                 </div>
                 <div className="flex flex-wrap gap-1">
@@ -646,10 +695,16 @@ export default function ConnectorsDashboardPage() {
                 ) : (
                   <span className="font-mono text-[10px] text-subtle">External Docs Spec</span>
                 )}
-                <Button size="sm" onClick={() => openWizardForPlatform(p)}>
-                  <Plug className="h-3.5 w-3.5" />
-                  Connect
-                </Button>
+                {p.verification_status === "UNSUPPORTED" ? (
+                  <Button size="sm" variant="secondary" disabled>
+                    Unsupported Surface
+                  </Button>
+                ) : (
+                  <Button size="sm" onClick={() => openWizardForPlatform(p)}>
+                    <Plug className="h-3.5 w-3.5" />
+                    Connect
+                  </Button>
+                )}
               </div>
             </Card>
           ))}
@@ -743,6 +798,115 @@ export default function ConnectorsDashboardPage() {
                     }
                   />
                   <div className="space-y-4 p-5 text-xs">
+                    {/* Phase 5 Status, Auth, Org, Policy & External Verification Telemetry */}
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      <div className="rounded-md border border-border bg-surface-subtle p-2.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                          Connection &amp; External Status
+                        </p>
+                        <p className="mt-1 font-mono font-semibold text-foreground">
+                          {selectedConn.status}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-muted">
+                          {selectedConn.external_telemetry?.tool_call_observed
+                            ? `External calls: ${selectedConn.external_telemetry.external_call_count} (${selectedConn.external_telemetry.client_name || "HTTP Client"})`
+                            : selectedConn.external_telemetry?.handshake_observed
+                              ? `Handshake observed (${selectedConn.external_telemetry.client_name || "HTTP Client"}); awaiting tool call`
+                              : "No external HTTP call observed yet"}
+                        </p>
+                      </div>
+
+                      <div className="rounded-md border border-border bg-surface-subtle p-2.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                          Authentication Status
+                        </p>
+                        <p className="mt-1 font-mono font-semibold text-foreground">
+                          {selectedConn.auth_status} · {selectedConn.auth_mode}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-muted">
+                          Prefix: <code>{selectedConn.api_key_prefix || "—"}</code>
+                          {selectedConn.key_expires_at
+                            ? ` · Exp ${new Date(selectedConn.key_expires_at).toLocaleDateString()}`
+                            : " · Non-expiring"}
+                        </p>
+                      </div>
+
+                      <div className="rounded-md border border-border bg-surface-subtle p-2.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                          Supported Protocol
+                        </p>
+                        <p className="mt-1 font-mono font-semibold text-foreground">
+                          {selectedConn.supported_protocol}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-muted">
+                          Negotiated: {selectedConn.external_telemetry?.last_protocol_version || "2025-03-26 .. 2026-07-28"}
+                        </p>
+                      </div>
+
+                      <div className="rounded-md border border-border bg-surface-subtle p-2.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                          Organization &amp; Agent Mapping
+                        </p>
+                        <p className="mt-1 font-semibold text-foreground">
+                          {selectedConn.organization_name || "Active Tenant"}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-muted">
+                          {selectedConn.agent_code} ({selectedConn.agent_status})
+                        </p>
+                      </div>
+
+                      <div className="rounded-md border border-border bg-surface-subtle p-2.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                          Active Security Policy
+                        </p>
+                        <p className="mt-1 font-semibold text-foreground">
+                          {selectedConn.policy_status?.name || "Default Zero-Trust"}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-muted">
+                          {selectedConn.policy_status
+                            ? `v${selectedConn.policy_status.version} · ${selectedConn.policy_status.enforcement_mode}`
+                            : "Enforced via SecurityGateway"}
+                        </p>
+                      </div>
+
+                      <div className="rounded-md border border-border bg-surface-subtle p-2.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                          Last Verification Probe
+                        </p>
+                        <p className="mt-1 font-semibold text-foreground">
+                          {selectedConn.last_test_ok ? "Passed" : "Pending / Failed"}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-muted">
+                          {selectedConn.last_tested_at
+                            ? new Date(selectedConn.last_tested_at).toLocaleString()
+                            : "Never tested"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Available Permitted MCP Tools */}
+                    {selectedConn.permitted_tools_detail?.length > 0 && (
+                      <div className="rounded-lg border border-border bg-surface-subtle p-3">
+                        <p className="mb-2 font-semibold text-foreground">
+                          Permitted MCP Operations ({selectedConn.permitted_tools_detail.length} discoverable under active policy)
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {selectedConn.permitted_tools_detail.map((t) => (
+                            <span
+                              key={t.mcp_name}
+                              className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                                t.destructive
+                                  ? "border-[#D97706]/40 bg-[#D97706]/10 text-[#B45309] dark:text-[#fbbf24]"
+                                  : "border-border bg-surface text-foreground"
+                              }`}
+                            >
+                              {t.mcp_name} {t.destructive ? "(approval/strict)" : "(read-safe)"}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Live Connection Verification Test */}
                     <div className="rounded-lg border border-border bg-surface-subtle p-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -895,6 +1059,29 @@ export default function ConnectorsDashboardPage() {
                 emptyTitle="No connector tool invocations yet"
                 emptyDescription="Tool calls executed via Remote MCP, REST Gateway, or SDK for this connector will appear here."
               />
+              {(activityQuery.data?.security_events?.length || 0) > 0 && (
+                <Card className="p-4">
+                  <p className="mb-2 text-xs font-semibold text-foreground">
+                    Connector Security Events ({activityQuery.data?.security_events.length})
+                  </p>
+                  <div className="space-y-1.5 text-xs">
+                    {activityQuery.data?.security_events.slice(0, 8).map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-surface-subtle px-3 py-2"
+                      >
+                        <div>
+                          <span className="font-mono text-[11px] font-semibold text-foreground">
+                            {ev.title}
+                          </span>
+                          <p className="text-[11px] text-muted">{ev.summary}</p>
+                        </div>
+                        <DecisionBadge decision={ev.decision || ev.severity} />
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
             </>
           ) : (
             <Card className="p-8 text-center text-xs text-muted">

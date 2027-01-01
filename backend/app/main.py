@@ -103,8 +103,9 @@ app.add_middleware(
         "X-Request-Id",
         "X-Reauth-Password",
         "Mcp-Session-Id",
+        "MCP-Protocol-Version",
     ],
-    expose_headers=["Content-Disposition", "Mcp-Session-Id"],
+    expose_headers=["Content-Disposition", "Mcp-Session-Id", "MCP-Protocol-Version"],
     max_age=600,
 )
 

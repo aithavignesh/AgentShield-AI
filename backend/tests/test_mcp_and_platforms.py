@@ -295,8 +295,16 @@ def test_platform_connectors_lifecycle_probe_scoping_revocation_and_tenant_isola
     cat = client.get("/api/v2/platform-connectors/catalog")
     assert cat.status_code == 200
     slugs = {item["slug"]: item for item in cat.json()["items"]}
-    assert {"claude", "chatgpt", "gemini", "copilot", "mistral", "ide_mcp", "langgraph", "langchain", "rest_api"}.issubset(slugs.keys())
-    assert slugs["gemini"]["support_tier"] == "PARTIAL_LOCAL"
+    assert {"claude", "chatgpt", "gemini", "copilot", "mistral", "ide_mcp", "langgraph", "langchain", "rest_api", "local_ollama", "consumer_web_chat"}.issubset(slugs.keys())
+    assert slugs["gemini"]["support_tier"] == "PARTIALLY_VERIFIED"
+    assert slugs["consumer_web_chat"]["verification_status"] == "UNSUPPORTED"
+
+    unsup = client.post(
+        "/api/v2/platform-connectors/connections",
+        headers=org_a["headers"],
+        json={"platform_slug": "consumer_web_chat", "display_name": "Invalid Web Chat"},
+    )
+    assert unsup.status_code == 400
 
     # 2. Creating a platform connection starts strictly PENDING_TEST (never pre-connected)
     create_res = client.post(
@@ -327,7 +335,7 @@ def test_platform_connectors_lifecycle_probe_scoping_revocation_and_tenant_isola
     )
     assert bad_probe.status_code == 401
 
-    # 4. Live test without supplying client key falls back cleanly to synthetic Gateway+Policy dry-run -> CONNECTED!
+    # 4. Local self-test sets PROTOCOL_VERIFIED_LOCAL (never CONNECTED without real external traffic)
     good_probe = client.post(
         f"/api/v2/platform-connectors/connections/{conn_id}/test",
         headers=org_a["headers"],
@@ -335,8 +343,11 @@ def test_platform_connectors_lifecycle_probe_scoping_revocation_and_tenant_isola
     )
     assert good_probe.status_code == 200, good_probe.text
     probed = good_probe.json()
-    assert probed["status"] == "CONNECTED"
+    assert probed["status"] == "PROTOCOL_VERIFIED_LOCAL"
     assert probed["last_test_ok"] is True
+    assert probed["auth_status"] == "ACTIVE"
+    assert probed["organization_name"] == "Connectors One"
+    assert probed["policy_status"] is not None
     assert len(probed["discovered_tool_names"]) >= 2
 
     # 5. Narrow allowed_tools on connector -> immediately narrows MCP tools/list & blocks excluded tools!
@@ -381,6 +392,12 @@ def test_platform_connectors_lifecycle_probe_scoping_revocation_and_tenant_isola
     )
     assert allowed_call.status_code == 200
     assert allowed_call.json()["result"]["_meta"]["decision"] == "ALLOW"
+
+    # Real external MCP call observed -> connector now promotes to CONNECTED
+    conns_after = client.get("/api/v2/platform-connectors/connections", headers=org_a["headers"]).json()["items"]
+    conn_after = next(c for c in conns_after if c["id"] == conn_id)
+    assert conn_after["status"] == "CONNECTED"
+    assert conn_after["external_telemetry"]["tool_call_observed"] is True
 
     # 6. Export dynamic configuration (MCP, OpenAPI, Gemini, SDK) and verify no raw API key leaked
     for fmt in ("mcp", "openapi", "gemini", "sdk"):
