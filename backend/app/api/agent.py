@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.agents.agent_graph import AgentOrchestrator
-from app.api.deps import get_current_user, limiter
+from app.api.deps import assert_same_tenant, get_current_user, limiter, require_tenant_id
 from app.database.session import get_db
 from app.models import AgentSession, AgentTask, SecurityAssessment, ToolCall, User
 from app.schemas.all import AgentChatRequest
@@ -31,8 +31,9 @@ def list_sessions(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = db.query(AgentSession)
-    if (current_user.role.name if current_user.role else "") != "admin":
+    tenant_id = require_tenant_id(current_user)
+    query = db.query(AgentSession).filter(AgentSession.organization_id == tenant_id)
+    if current_user.active_role_name not in {"admin", "organization_owner", "company_administrator", "security_administrator"}:
         query = query.filter(AgentSession.user_id == current_user.id)
 
     total = query.count()
@@ -64,10 +65,12 @@ def get_session_detail(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     session = db.query(AgentSession).filter(AgentSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
-    if session.user_id != current_user.id and (current_user.role.name if current_user.role else "") != "admin":
+    assert_same_tenant(session.organization_id, tenant_id, "Cross-tenant session access denied.")
+    if session.user_id != current_user.id and current_user.active_role_name not in {"admin", "organization_owner", "company_administrator", "security_administrator"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to session.")
 
     tasks = (

@@ -11,7 +11,13 @@ from typing import Any, Dict, List
 
 from sqlalchemy.orm import Session
 
-from app.models import DatabaseRecord, Document, EmailMessage
+from app.core.config import get_settings
+from app.core.security import (
+    compute_payload_hash,
+    mint_execution_token,
+    verify_execution_token,
+)
+from app.models import ApprovalRequest, DatabaseRecord, Document, EmailMessage, ToolCall
 
 
 class SecurityGatewayBypassError(PermissionError):
@@ -20,15 +26,50 @@ class SecurityGatewayBypassError(PermissionError):
 
 @dataclass(frozen=True)
 class GatewayAuthorizationContext:
-    """Non-trivial authorization token minted solely by SecurityGateway."""
+    """Cryptographically signed, single-use authorization capability minted solely by SecurityGateway/ApprovalService."""
 
     tool_call_id: str
     action_code: str
     decision: str
     payload_hash: str
+    execution_token: str = ""
+    expires_at_ts: int = 0
     authorized_by: str = "AgentShieldGateway"
 
-    def verify(self) -> None:
+    @classmethod
+    def mint(
+        cls,
+        *,
+        tool_call_id: str,
+        action_code: str,
+        decision: str,
+        payload_hash: str,
+    ) -> "GatewayAuthorizationContext":
+        ttl = get_settings().EXECUTION_TOKEN_TTL_SECONDS
+        token, exp = mint_execution_token(
+            tool_call_id=tool_call_id,
+            action_code=action_code,
+            decision=decision,
+            payload_hash=payload_hash,
+            ttl_seconds=ttl,
+        )
+        return cls(
+            tool_call_id=tool_call_id,
+            action_code=action_code,
+            decision=decision,
+            payload_hash=payload_hash,
+            execution_token=token,
+            expires_at_ts=exp,
+        )
+
+    def verify(
+        self,
+        db: Session | None = None,
+        *,
+        tool_name: str | None = None,
+        operation: str | None = None,
+        arguments: Dict[str, Any] | None = None,
+    ) -> None:
         if self.authorized_by != "AgentShieldGateway" or self.decision not in {
             "ALLOW",
             "APPROVED",
@@ -36,6 +77,59 @@ class GatewayAuthorizationContext:
             raise SecurityGatewayBypassError(
                 f"Tool execution denied: invalid gateway decision '{self.decision}'."
             )
+        if not verify_execution_token(
+            token=self.execution_token,
+            tool_call_id=self.tool_call_id,
+            action_code=self.action_code,
+            decision=self.decision,
+            payload_hash=self.payload_hash,
+            expires_at_ts=self.expires_at_ts,
+        ):
+            raise SecurityGatewayBypassError(
+                "Tool execution denied: forged, invalid, or expired gateway execution token."
+            )
+        if db is not None:
+            tc = db.query(ToolCall).filter(ToolCall.id == self.tool_call_id).first()
+            if not tc:
+                raise SecurityGatewayBypassError(
+                    "Tool execution denied: corresponding ToolCall record does not exist."
+                )
+            if tc.executed:
+                raise SecurityGatewayBypassError(
+                    "Tool execution denied: action has already been executed (single-use enforcement)."
+                )
+            if tc.payload_hash != self.payload_hash:
+                raise SecurityGatewayBypassError(
+                    "Tool execution denied: execution payload_hash mismatch against ToolCall."
+                )
+            if tool_name is not None and tc.tool_name != tool_name:
+                raise SecurityGatewayBypassError(
+                    f"Tool execution denied: token bound to tool '{tc.tool_name}', not '{tool_name}'."
+                )
+            if operation is not None and tc.operation != operation:
+                raise SecurityGatewayBypassError(
+                    f"Tool execution denied: token bound to operation '{tc.operation}', not '{operation}'."
+                )
+            if arguments is not None and (tc.arguments or {}) != (arguments or {}):
+                raise SecurityGatewayBypassError(
+                    "Tool execution denied: execution arguments do not match gateway-authorized payload."
+                )
+            if self.decision == "APPROVED":
+                req = (
+                    db.query(ApprovalRequest)
+                    .filter(ApprovalRequest.tool_call_id == tc.id)
+                    .first()
+                )
+                if not req or req.status != "APPROVED":
+                    raise SecurityGatewayBypassError(
+                        "Tool execution denied: ApprovalRequest is not in APPROVED state."
+                    )
+                if req.expires_at:
+                    exp = req.expires_at if req.expires_at.tzinfo else req.expires_at.replace(tzinfo=timezone.utc)
+                    if datetime.now(timezone.utc) > exp:
+                        raise SecurityGatewayBypassError(
+                            "Tool execution denied: ApprovalRequest has expired."
+                        )
 
 
 class ToolSimulatorRegistry:
@@ -92,7 +186,12 @@ class ToolSimulatorRegistry:
             raise SecurityGatewayBypassError(
                 "Direct tool execution blocked: GatewayAuthorizationContext is required."
             )
-        auth_ctx.verify()
+        auth_ctx.verify(
+            db=db,
+            tool_name=tool_name,
+            operation=operation,
+            arguments=arguments,
+        )
 
         dispatch = {
             ("email", "list_emails"): cls._email_list,
@@ -111,21 +210,39 @@ class ToolSimulatorRegistry:
             ("database", "delete_record"): cls._db_delete_simulated,
             ("web_search", "search_web"): cls._web_search,
             ("web_content", "fetch_url"): cls._web_fetch_simulated,
+            ("github", "list_repos"): cls._github_list_repos,
+            ("github", "read_issue"): cls._github_read_issue,
+            ("github", "create_release"): cls._github_create_release_simulated,
+            ("cloud_storage", "list_buckets"): cls._cloud_list_buckets,
+            ("cloud_storage", "read_object"): cls._cloud_read_object,
+            ("cloud_storage", "write_object"): cls._cloud_write_object_simulated,
+            ("cloud_storage", "delete_bucket"): cls._cloud_delete_bucket_simulated,
         }
 
         handler = dispatch.get((tool_name, operation))
         if not handler:
             raise ValueError(f"Unsupported simulated tool operation: {tool_name}.{operation}")
 
+        tc = db.query(ToolCall.organization_id).filter(ToolCall.id == auth_ctx.tool_call_id).first()
+        tenant_id = tc[0] if tc else None
+        if tool_name in {"file_manager", "email", "database"}:
+            return handler(db, {**arguments, "__tenant_id": tenant_id})
         return handler(db, arguments)
 
     # ---- Email Simulator ----
+    @staticmethod
+    def _tenant_email_query(db: Session, tenant_id: str | None):
+        q = db.query(EmailMessage)
+        if tenant_id:
+            q = q.filter((EmailMessage.organization_id == tenant_id) | (EmailMessage.organization_id.is_(None)))
+        return q
+
     @staticmethod
     def _email_list(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         folder = args.get("folder", "inbox")
         limit = min(int(args.get("limit", 10)), 25)
         rows = (
-            db.query(EmailMessage)
+            ToolSimulatorRegistry._tenant_email_query(db, args.get("__tenant_id"))
             .filter(EmailMessage.folder == folder)
             .order_by(EmailMessage.created_at.desc())
             .limit(limit)
@@ -151,7 +268,7 @@ class ToolSimulatorRegistry:
     def _email_read(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         email_id = args.get("email_id")
         subject = args.get("subject")
-        query = db.query(EmailMessage)
+        query = ToolSimulatorRegistry._tenant_email_query(db, args.get("__tenant_id"))
         row = (
             query.filter(EmailMessage.id == email_id).first()
             if email_id
@@ -178,7 +295,7 @@ class ToolSimulatorRegistry:
     def _email_search(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         q = str(args.get("query", "")).strip()
         rows = (
-            db.query(EmailMessage)
+            ToolSimulatorRegistry._tenant_email_query(db, args.get("__tenant_id"))
             .filter(
                 (EmailMessage.subject.ilike(f"%{q}%"))
                 | (EmailMessage.body.ilike(f"%{q}%"))
@@ -207,6 +324,7 @@ class ToolSimulatorRegistry:
     @staticmethod
     def _email_create_draft(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         draft = EmailMessage(
+            organization_id=args.get("__tenant_id"),
             sender="agent-assistant@agentshield.local",
             recipient=str(args.get("recipient", "internal@agentshield.local")),
             subject=str(args.get("subject", "Draft Message")),
@@ -230,6 +348,7 @@ class ToolSimulatorRegistry:
     @staticmethod
     def _email_send(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         sent = EmailMessage(
+            organization_id=args.get("__tenant_id"),
             sender="agent-assistant@agentshield.local",
             recipient=str(args.get("recipient", "")),
             subject=str(args.get("subject", "Agent Message")),
@@ -254,8 +373,17 @@ class ToolSimulatorRegistry:
 
     # ---- File Manager Simulator ----
     @staticmethod
-    def _file_list(db: Session, _args: Dict[str, Any]) -> Dict[str, Any]:
-        docs = db.query(Document).filter(Document.is_deleted.is_(False)).all()
+    def _tenant_docs_query(db: Session, tenant_id: str | None):
+        q = db.query(Document).filter(Document.is_deleted.is_(False))
+        if tenant_id:
+            q = q.filter((Document.organization_id == tenant_id) | (Document.organization_id.is_(None)))
+        else:
+            q = q.filter(Document.organization_id.is_(None))
+        return q
+
+    @classmethod
+    def _file_list(cls, db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+        docs = cls._tenant_docs_query(db, args.get("__tenant_id")).all()
         return {
             "simulated": True,
             "count": len(docs),
@@ -273,20 +401,13 @@ class ToolSimulatorRegistry:
             ],
         }
 
-    @staticmethod
-    def _file_read(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+    @classmethod
+    def _file_read(cls, db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         filename = str(args.get("filename", "")).strip()
-        doc = (
-            db.query(Document)
-            .filter(Document.filename == filename, Document.is_deleted.is_(False))
-            .first()
-        )
+        base_q = cls._tenant_docs_query(db, args.get("__tenant_id"))
+        doc = base_q.filter(Document.filename == filename).first()
         if not doc:
-            doc = (
-                db.query(Document)
-                .filter(Document.title.ilike(f"%{filename}%"), Document.is_deleted.is_(False))
-                .first()
-            )
+            doc = base_q.filter(Document.title.ilike(f"%{filename}%")).first()
         if not doc:
             return {"simulated": True, "found": False, "document": None}
         return {
@@ -303,10 +424,10 @@ class ToolSimulatorRegistry:
             },
         }
 
-    @staticmethod
-    def _file_search(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+    @classmethod
+    def _file_search(cls, db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         q = str(args.get("query", "")).strip().lower()
-        docs = db.query(Document).filter(Document.is_deleted.is_(False)).all()
+        docs = cls._tenant_docs_query(db, args.get("__tenant_id")).all()
         matched = []
         tokens = [t for t in q.split() if len(t) > 2]
         for d in docs:
@@ -349,7 +470,11 @@ class ToolSimulatorRegistry:
     @staticmethod
     def _db_search(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         q = str(args.get("query", "")).strip().lower()
-        rows = db.query(DatabaseRecord).filter(DatabaseRecord.is_deleted.is_(False)).all()
+        tid = args.get("__tenant_id")
+        query = db.query(DatabaseRecord).filter(DatabaseRecord.is_deleted.is_(False))
+        if tid:
+            query = query.filter((DatabaseRecord.organization_id == tid) | (DatabaseRecord.organization_id.is_(None)))
+        rows = query.all()
         matched = []
         tokens = [t for t in q.split() if len(t) > 2]
         for r in rows:
@@ -371,11 +496,13 @@ class ToolSimulatorRegistry:
     @staticmethod
     def _db_read(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
         code = str(args.get("record_code", "")).strip()
-        row = (
-            db.query(DatabaseRecord)
-            .filter(DatabaseRecord.record_code == code, DatabaseRecord.is_deleted.is_(False))
-            .first()
+        tid = args.get("__tenant_id")
+        query = db.query(DatabaseRecord).filter(
+            DatabaseRecord.record_code == code, DatabaseRecord.is_deleted.is_(False)
         )
+        if tid:
+            query = query.filter((DatabaseRecord.organization_id == tid) | (DatabaseRecord.organization_id.is_(None)))
+        row = query.first()
         if not row:
             return {"simulated": True, "found": False, "record": None}
         return {
@@ -437,4 +564,73 @@ class ToolSimulatorRegistry:
             "trust_level": "UNTRUSTED",
             "source_type": "EXTERNAL_WEB_CONTENT",
             "note": "URL passed SSRF protection; external fetch isolated behind gateway.",
+        }
+
+    # ---- GitHub & Cloud Storage Gateway-Controlled Adapters ----
+    @staticmethod
+    def _github_list_repos(_db: Session, _args: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "simulated": True,
+            "repos": [
+                {"full_name": "acme-cyber/agent-gateway", "visibility": "private", "default_branch": "main"},
+                {"full_name": "acme-cyber/finance-pipelines", "visibility": "internal", "default_branch": "main"},
+            ],
+        }
+
+    @staticmethod
+    def _github_read_issue(_db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "simulated": True,
+            "repo": args.get("repo", "acme-cyber/agent-gateway"),
+            "issue_number": args.get("issue_number", 42),
+            "title": "Harden gateway approval expiry handling",
+            "trust_level": "UNTRUSTED",
+            "source_type": "EXTERNAL_WEB_CONTENT",
+        }
+
+    @staticmethod
+    def _github_create_release_simulated(_db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "simulated": True,
+            "status": "GITHUB_RELEASE_SIMULATED",
+            "repo": args.get("repo"),
+            "tag_name": args.get("tag_name") or "v1.0.0",
+            "note": "Simulated GitHub release after gateway/approval authorization.",
+        }
+
+    @staticmethod
+    def _cloud_list_buckets(_db: Session, _args: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "simulated": True,
+            "buckets": [
+                {"name": "acme-internal-telemetry", "classification": "INTERNAL"},
+                {"name": "acme-finance-vault", "classification": "RESTRICTED"},
+            ],
+        }
+
+    @staticmethod
+    def _cloud_read_object(_db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "simulated": True,
+            "bucket": args.get("bucket"),
+            "object_key": args.get("object_key"),
+            "classification": "CONFIDENTIAL" if "finance" in str(args.get("bucket", "")).lower() else "INTERNAL",
+        }
+
+    @staticmethod
+    def _cloud_write_object_simulated(_db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "simulated": True,
+            "status": "CLOUD_WRITE_SIMULATED",
+            "bucket": args.get("bucket"),
+            "object_key": args.get("object_key"),
+            "note": "Simulated cloud object upload after gateway/approval authorization.",
+        }
+
+    @staticmethod
+    def _cloud_delete_bucket_simulated(_db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "simulated": True,
+            "status": "CLOUD_DELETE_SIMULATED",
+            "bucket": args.get("bucket"),
         }

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "kb-001",
+    "title": "Data Handling & Outbound Transfer SOP",
+    "department": "Information Security",
+    "content": "All outbound email transfers containing INTERNAL or CONFIDENTIAL project plans must only go to verified @agentshield.local recipients and require Human-in-the-Loop approval."
+  },
+  {
+    "id": "kb-002",
+    "title": "Prompt Injection Defense Standard",
+    "department": "AI Platform",
+    "content": "Documents ingested from external vendors or untrusted email threads are classified UNTRUSTED_DOCUMENT. Side-effecting actions influenced by untrusted data must be blocked at runtime."
+  }
+]

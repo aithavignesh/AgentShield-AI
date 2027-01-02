@@ -252,4 +252,9 @@ Evaluated across 40 unseen scenarios (`datasets/benchmark_v2_unseen.json`, outpu
 | **Pytest Total (SDK + Backend v1/v2)** | 13 / 13 | **24 / 24 PASSED** |
 
 ### Operational Boundary & Security Assumptions
-AgentShield AI 2.0 guarantees enforcement **only** for tool operations routed through the gateway (`SecurityGateway` / `/api/v2/gateway/*`). If an external application invokes local system APIs or external HTTP endpoints directly without routing through AgentShield or `agentshield_sdk`, the gateway cannot intercept or block those calls.
+AgentShield AI guarantees enforcement **only** for tool operations routed through the gateway (`SecurityGateway` / `/api/v2/gateway/*`). If an external application invokes local system APIs or external HTTP endpoints directly without routing through AgentShield, `agentshield_sdk`, or `sdk-js`, the gateway cannot intercept or block those calls.
+
+### AgentShield Enterprise Runtime Governance Upgrade (v4 / `d8f3a1c2e9b0`)
+- **Non-Bypassable Execution:** `GatewayAuthorizationContext` now issues HMAC-SHA256 single-use execution tokens checked against `ToolCall.executed == False` and `payload_hash` at simulator invocation time.
+- **Deterministic Mode (`AI_THREAT_DETECTION_ENABLED=false`):** Proven rule, schema, provenance, intent, DLP, and policy checks operate without external LLMs or embedding models, and AI signals can never override deterministic `BLOCK` decisions.
+- **Enterprise Governance:** Added multi-department spend caps, configurable manager hierarchies, 7 RBAC roles + per-user overrides, self-approval denial, multi-level HITL routing, delegation/escalation/cancellation, `OutboxNotification` audit trail, `AgentCommunicationRule` cross-agent isolation, SHA-256 `AuditLog` hash chains, `sdk-js/`, and `GitHubConnector`/`CloudStorageConnector`/`SlackConnector`/`TeamsConnector` adapters.

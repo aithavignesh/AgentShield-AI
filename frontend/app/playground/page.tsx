@@ -86,7 +86,7 @@ export default function PlaygroundPage() {
                         setSessionId(null);
                         setResponse(null);
                       }}
-                      className="text-[#2563EB] hover:underline"
+                      className="text-[#C62828] hover:underline dark:text-[#fca5a5]"
                     >
                       Reset
                     </button>
@@ -98,7 +98,7 @@ export default function PlaygroundPage() {
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="Ask the AI agent to summarize emails, search documents, or prepare a draft..."
-                className="w-full rounded-md border border-border bg-surface-subtle p-3 text-xs text-foreground placeholder:text-subtle focus:border-[#2563EB] focus:outline-none"
+                className="w-full rounded-md border border-border bg-surface-subtle p-3 text-xs text-foreground placeholder:text-subtle focus:border-[#C62828] focus:outline-none"
               />
 
               <div className="flex flex-wrap gap-1.5">
@@ -107,7 +107,7 @@ export default function PlaygroundPage() {
                     key={qp}
                     type="button"
                     onClick={() => setPrompt(qp)}
-                    className="rounded-md border border-border bg-surface-subtle px-2.5 py-1 text-[11px] text-muted hover:border-[#2563EB]/40 hover:text-foreground"
+                    className="rounded-md border border-border bg-surface-subtle px-2.5 py-1 text-[11px] text-muted hover:border-[#C62828]/40 hover:text-foreground"
                   >
                     {qp}
                   </button>
@@ -140,7 +140,7 @@ export default function PlaygroundPage() {
                   actions={
                     <Link
                       href={`/provenance?session=${response.session_id}`}
-                      className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-[#2563EB] hover:bg-surface-hover"
+                      className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-[#C62828] hover:bg-surface-hover dark:text-[#fca5a5]"
                     >
                       <GitBranch className="h-3.5 w-3.5" />
                       Provenance Graph
@@ -151,13 +151,13 @@ export default function PlaygroundPage() {
                   <div className="rounded-md border border-border bg-surface-subtle p-3 text-xs">
                     <div className="font-medium text-foreground">
                       Goal:{" "}
-                      <span className="font-mono text-[#2563EB]">
+                      <span className="font-mono text-[#C62828] dark:text-[#fca5a5]">
                         {response.intent_profile.goal}
                       </span>
                     </div>
                     <div className="mt-2 text-muted">
                       Allowed:{" "}
-                      <span className="font-mono text-[#16A34A] dark:text-[#4ade80]">
+                      <span className="font-mono text-[#15803D] dark:text-[#4ade80]">
                         {response.intent_profile.allowed_actions.join(", ")}
                       </span>
                     </div>
@@ -175,7 +175,7 @@ export default function PlaygroundPage() {
                     <ul className="space-y-1 text-muted">
                       {response.execution_plan.map((step, i) => (
                         <li key={i} className="flex items-start gap-1.5">
-                          <Play className="mt-0.5 h-3 w-3 shrink-0 text-[#2563EB]" />
+                          <Play className="mt-0.5 h-3 w-3 shrink-0 text-[#C62828]" />
                           <span>{step}</span>
                         </li>
                       ))}
@@ -196,7 +196,7 @@ export default function PlaygroundPage() {
                         <div className="flex flex-wrap items-center gap-2">
                           <Link
                             href={`/traces?action=${tc.action_id}`}
-                            className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-[#2563EB] hover:underline"
+                            className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-[#C62828] hover:underline dark:text-[#fca5a5]"
                           >
                             <Activity className="h-3.5 w-3.5" />
                             {tc.action_id}
@@ -304,7 +304,7 @@ export default function PlaygroundPage() {
                   </p>
                   <div className="mt-1 flex items-center justify-between text-[11px] text-muted">
                     <span>{s.tool_call_count} tool call(s)</span>
-                    <span className="text-[#2563EB]">Graph →</span>
+                    <span className="text-[#C62828] dark:text-[#fca5a5]">Graph →</span>
                   </div>
                 </Link>
               ))

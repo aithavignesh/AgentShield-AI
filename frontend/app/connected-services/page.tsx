@@ -12,6 +12,7 @@ import {
   SectionHeader,
 } from "@/components/ui/primitives";
 import { apiFetch } from "@/services/api";
+import { useToast } from "@/components/ui/ToastProvider";
 
 interface ConnectorStatusItem {
   provider: string;
@@ -32,6 +33,7 @@ export default function ConnectedServicesPage() {
   );
   const [webResult, setWebResult] = useState<Record<string, unknown> | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<string | null>(null);
+  const { toast } = useToast();
 
   const statusQuery = useQuery<{
     items: ConnectorStatusItem[];
@@ -131,7 +133,7 @@ export default function ConnectedServicesPage() {
           <Card key={item.provider} className="p-5">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-md border border-border bg-surface-subtle text-[#2563EB]">
+                <div className="flex h-9 w-9 items-center justify-center rounded-md border border-border bg-surface-subtle text-[#C62828] dark:text-[#fca5a5]">
                   {item.provider === "gmail" ? (
                     <Mail className="h-4 w-4" />
                   ) : item.provider === "web_content" ? (
@@ -209,7 +211,7 @@ export default function ConnectedServicesPage() {
         <SectionHeader
           title="SSRF-Protected Web Content Fetch & Scanner"
           description="Fetches public pages, marks content UNTRUSTED, and blocks loopback/private/metadata IPs"
-          actions={<ShieldAlert className="h-4 w-4 text-[#2563EB]" />}
+          actions={<ShieldAlert className="h-4 w-4 text-[#C62828]" />}
         />
         <div className="p-5">
           <form
@@ -226,7 +228,7 @@ export default function ConnectedServicesPage() {
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder="https://example.com"
-              className="h-9 flex-1 min-w-[260px] rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+              className="h-9 flex-1 min-w-[260px] rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
             />
             <Button type="submit" size="sm" loading={webFetchMutation.isPending}>
               Fetch &amp; Scan URL

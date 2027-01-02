@@ -106,3 +106,9 @@ class SensitiveDataDetector:
                 val = match.group(0)[:40]
                 if not any(e["type"] == label and e["value"] == val for e in entities):
                     entities.append({"type": label, "value": val, "classification": level})
+
+    @classmethod
+    def scan_text(cls, text: str) -> Dict[str, Any]:
+        entities: List[Dict[str, str]] = []
+        cls._scan_text(text, entities)
+        return {"sensitive_found": bool(entities), "entities": entities}

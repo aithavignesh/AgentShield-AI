@@ -3,6 +3,10 @@
 import os
 from pathlib import Path
 import sys
+import tempfile
+
+_PYTEST_BOOT_DB = Path(tempfile.gettempdir()) / f"agentshield_pytest_boot_{os.getpid()}.db"
+os.environ["DATABASE_URL"] = f"sqlite:///{_PYTEST_BOOT_DB.as_posix()}"
 
 import pytest
 from fastapi.testclient import TestClient

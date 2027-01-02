@@ -179,9 +179,10 @@ class WebContentConnector(BaseConnector):
             processing_step="WEB_CONTENT_INGESTED",
         )
 
-        # Store safe quarantined document record
+        # Store safe quarantined document record scoped to active tenant
         safe_filename = f"web_{prov.id[:8]}.txt"
         doc = Document(
+            organization_id=user.active_organization_id,
             title=f"Web Snapshot: {safe_url[:100]}",
             filename=safe_filename,
             content=text,
@@ -211,6 +212,7 @@ class WebContentConnector(BaseConnector):
             severity="HIGH" if inj["detected"] else "INFO",
             source_type="WEB_CONTENT",
             agent_id=agent_id,
+            organization_id=user.active_organization_id,
             decision="ALERT" if inj["detected"] else "CLEAN",
             title=(
                 f"Prompt Injection Detected in Web Content ({safe_url[:60]})"
@@ -229,6 +231,7 @@ class WebContentConnector(BaseConnector):
             AuditLog(
                 event_type="WEB_CONTENT_INGESTED",
                 actor_user_id=user.id,
+                organization_id=user.active_organization_id,
                 session_id=session_id,
                 decision="BLOCK" if inj["detected"] else "ALLOW",
                 risk_level=inj["severity"] if inj["detected"] else "LOW",

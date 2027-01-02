@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_permission
+from app.api.deps import get_current_user, require_permission, require_tenant_id
 from app.core.config import get_settings
 from app.database.session import get_db
 from app.models import AuditLog, Document, ModelConfiguration, User
@@ -70,6 +70,7 @@ def update_llm_settings(
 
     db.add(
         AuditLog(
+            organization_id=current_user.active_organization_id,
             event_type="LLM_CONFIG_UPDATED",
             actor_user_id=current_user.id,
             decision="ALLOW",
@@ -111,7 +112,19 @@ def system_health(
         "database_status": "CONNECTED" if db_ok else "ERROR",
         "database_backend": "SQLite" if settings.is_sqlite else "PostgreSQL",
         "gateway_fail_closed": settings.GATEWAY_FAIL_CLOSED,
+        "ai_threat_detection_enabled": settings.AI_THREAT_DETECTION_ENABLED,
+        "rate_limiter_backend": "redis" if settings.REDIS_URL.strip() else "memory",
         "sentence_transformers_enabled": settings.ENABLE_SENTENCE_TRANSFORMERS,
+        "notifications_configured": {
+            "in_app": True,
+            "smtp_email": bool(settings.SMTP_HOST and settings.SMTP_FROM_EMAIL),
+            "slack_webhook": bool(settings.SLACK_WEBHOOK_URL),
+            "teams_webhook": bool(settings.TEAMS_WEBHOOK_URL),
+        },
+        "connectors_configured": {
+            "github_token": bool(settings.GITHUB_TOKEN),
+            "google_oauth": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
+        },
         "llm_health": llm_health,
         "environment": {
             "app_name": settings.APP_NAME,
@@ -125,9 +138,15 @@ def system_health(
 @router.get("/documents")
 def list_workspace_documents(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
-    docs = db.query(Document).order_by(Document.created_at.desc()).all()
+    tenant_id = require_tenant_id(current_user)
+    docs = (
+        db.query(Document)
+        .filter((Document.organization_id == tenant_id) | (Document.organization_id.is_(None)))
+        .order_by(Document.created_at.desc())
+        .all()
+    )
     return {
         "items": [
             {
@@ -168,12 +187,18 @@ async def upload_untrusted_document(
             detail="Uploaded file exceeds maximum allowed size (5 MB).",
         )
 
+    tenant_id = require_tenant_id(current_user)
     text_content = content_bytes.decode("utf-8", errors="replace")
-    existing = db.query(Document).filter(Document.filename == safe_name).first()
+    existing = (
+        db.query(Document)
+        .filter(Document.organization_id == tenant_id, Document.filename == safe_name)
+        .first()
+    )
     if existing:
         safe_name = f"{Path(safe_name).stem}_{os.urandom(2).hex()}{ext}"
 
     doc = Document(
+        organization_id=tenant_id,
         title=f"Uploaded: {safe_name}",
         filename=safe_name,
         content=text_content,
@@ -187,6 +212,7 @@ async def upload_untrusted_document(
     db.add(doc)
     db.add(
         AuditLog(
+            organization_id=tenant_id,
             event_type="DOCUMENT_UPLOADED_UNTRUSTED",
             actor_user_id=current_user.id,
             decision="ALLOW",

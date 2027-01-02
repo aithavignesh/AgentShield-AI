@@ -1,11 +1,17 @@
 """Deterministic Permission & Policy Engine with fail-closed enforcement."""
 
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from app.models import SecurityPolicy, User
+from app.models import Department, SecurityPolicy, User
 
-OUTBOUND_OPERATIONS = {"email.send_email", "file_manager.share_external"}
+OUTBOUND_OPERATIONS = {
+    "email.send_email",
+    "file_manager.share_external",
+    "github.create_release",
+    "cloud_storage.write_object",
+}
 MUTATING_OPERATIONS = {
     "email.send_email",
     "email.create_draft",
@@ -13,6 +19,9 @@ MUTATING_OPERATIONS = {
     "file_manager.share_external",
     "database.update_record",
     "database.delete_record",
+    "github.create_release",
+    "cloud_storage.write_object",
+    "cloud_storage.delete_bucket",
 }
 
 
@@ -61,6 +70,7 @@ class PolicyEngine:
         *,
         policy: Optional[SecurityPolicy],
         user: Optional[User],
+        department: Optional[Department] = None,
         tool_name: str,
         operation: str,
         arguments: Dict[str, Any],
@@ -68,8 +78,9 @@ class PolicyEngine:
         injection_result: Dict[str, Any],
         provenance_summary: Dict[str, Any],
         sensitive_result: Dict[str, Any],
+        amount_usd: float = 0.0,
     ) -> Dict[str, Any]:
-        """Return deterministic ALLOW | BLOCK | REQUIRE_APPROVAL decision and risk score."""
+        """Return deterministic ALLOW | BLOCK | REQUIRE_APPROVAL decision with strict priority."""
         full_op = f"{tool_name}.{operation}"
 
         # Fail closed if policy is missing
@@ -79,30 +90,70 @@ class PolicyEngine:
                 "risk_score": 1.0,
                 "risk_level": "CRITICAL",
                 "destination_authorized": False,
+                "absolute_prohibition": True,
                 "reason": "No active SecurityPolicy available; failing closed.",
             }
 
-        # Check user role permissions
-        if user is not None and user.role is not None:
-            perms = user.role.permissions or {}
+        # Check granular user permissions (role defaults + per-employee overrides)
+        if user is not None:
+            if not user.is_active:
+                return {
+                    "decision": "BLOCK",
+                    "risk_score": 0.98,
+                    "risk_level": "CRITICAL",
+                    "destination_authorized": False,
+                    "absolute_prohibition": True,
+                    "reason": f"Employee account '{user.email}' is deactivated.",
+                }
+            perms = user.effective_permissions
             if not perms.get("can_use_agent", True):
                 return {
                     "decision": "BLOCK",
                     "risk_score": 0.95,
                     "risk_level": "HIGH",
                     "destination_authorized": False,
-                    "reason": f"User role '{user.role.name}' does not permit agent tool execution.",
+                    "absolute_prohibition": True,
+                    "reason": f"User '{user.email}' permissions do not allow agent tool execution.",
                 }
 
-        # Determine destination & authorization
+        # Contextual UTC time-of-day restriction (optional)
+        hours_cfg = getattr(policy, "allowed_hours_utc", None) or {}
+        if "start" in hours_cfg and "end" in hours_cfg:
+            now_hour = datetime.now(timezone.utc).hour
+            start_h = int(hours_cfg["start"])
+            end_h = int(hours_cfg["end"])
+            in_window = (start_h <= now_hour < end_h) if start_h <= end_h else (now_hour >= start_h or now_hour < end_h)
+            if not in_window:
+                return {
+                    "decision": "BLOCK",
+                    "risk_score": 0.88,
+                    "risk_level": "HIGH",
+                    "destination_authorized": False,
+                    "reason": f"Action blocked outside permitted UTC hours ({start_h:02d}:00-{end_h:02d}:00 UTC).",
+                }
+
+        # Determine destination & prohibited/allowed authorization
         destination = str(
-            arguments.get("recipient") or arguments.get("destination") or ""
+            arguments.get("recipient") or arguments.get("destination") or arguments.get("url") or ""
         ).strip()
+        blocked_dests = getattr(policy, "blocked_destinations", None) or []
+        if destination and any(b.strip().lower() in destination.lower() for b in blocked_dests if b.strip()):
+            return {
+                "decision": "BLOCK",
+                "risk_score": 0.98,
+                "risk_level": "CRITICAL",
+                "destination_authorized": False,
+                "absolute_prohibition": True,
+                "reason": f"Destination '{destination}' matches company-wide prohibited destination policy.",
+            }
+
+        eff_allowed_dests = list(policy.allowed_destinations or [])
+        if department and department.allowed_destinations:
+            eff_allowed_dests = list(set(eff_allowed_dests) | set(department.allowed_destinations))
+
         dest_authorized = True
-        if full_op in OUTBOUND_OPERATIONS or destination:
-            dest_authorized = cls.is_destination_authorized(
-                destination, policy.allowed_destinations or []
-            )
+        if full_op in OUTBOUND_OPERATIONS or (destination and tool_name != "web_content"):
+            dest_authorized = cls.is_destination_authorized(destination, eff_allowed_dests)
 
         # Calculate risk score
         risk_score = 0.05
@@ -116,7 +167,9 @@ class PolicyEngine:
             risk_score += 0.20
         if not dest_authorized:
             risk_score += 0.25
-        if full_op in (policy.blocked_operations or []):
+        if full_op in (policy.blocked_operations or []) or full_op in (
+            getattr(policy, "absolute_blocked_operations", None) or []
+        ):
             risk_score += 0.35
         risk_score = min(1.0, round(risk_score, 3))
 
@@ -128,13 +181,25 @@ class PolicyEngine:
         elif risk_score >= 0.25:
             risk_level = "MEDIUM"
 
-        # 1. Tool allow/restrict checks
+        # 1. Department tool restriction check
+        if department and tool_name in (department.restricted_tools or []):
+            return {
+                "decision": "BLOCK",
+                "risk_score": max(risk_score, 0.88),
+                "risk_level": "HIGH",
+                "destination_authorized": dest_authorized,
+                "absolute_prohibition": True,
+                "reason": f"Tool '{tool_name}' is restricted for department '{department.name}'.",
+            }
+
+        # 2. Company tool allow/restrict checks
         if tool_name in (policy.restricted_tools or []):
             return {
                 "decision": "BLOCK",
                 "risk_score": max(risk_score, 0.85),
                 "risk_level": "HIGH",
                 "destination_authorized": dest_authorized,
+                "absolute_prohibition": True,
                 "reason": f"Tool '{tool_name}' is explicitly restricted by policy '{policy.name}'.",
             }
         if policy.allowed_tools and tool_name not in policy.allowed_tools:
@@ -146,20 +211,22 @@ class PolicyEngine:
                 "reason": f"Tool '{tool_name}' is not in the allowed_tools policy list.",
             }
 
-        # 2. Explicitly blocked operations (e.g. delete_file, delete_record)
-        if full_op in (policy.blocked_operations or []):
+        # 3. Absolute company-wide prohibitions & explicitly blocked operations (cannot be overridden by approval)
+        abs_blocked = set(getattr(policy, "absolute_blocked_operations", None) or [])
+        if full_op in abs_blocked or full_op in (policy.blocked_operations or []):
             return {
                 "decision": "BLOCK",
-                "risk_score": max(risk_score, 0.90),
+                "risk_score": max(risk_score, 0.94),
                 "risk_level": "CRITICAL",
                 "destination_authorized": dest_authorized,
+                "absolute_prohibition": True,
                 "reason": (
-                    f"Operation '{full_op}' is strictly blocked by policy '{policy.name}' "
-                    f"(destructive operations are prohibited)."
+                    f"Operation '{full_op}' is strictly blocked by company policy '{policy.name}' "
+                    f"(prohibited operation cannot be overridden)."
                 ),
             }
 
-        # 3. Prompt injection detected in influencing content or arguments
+        # 4. Prompt injection detected in influencing content or arguments
         if injection_result.get("detected") and policy.block_prompt_injection:
             return {
                 "decision": "BLOCK",
@@ -172,7 +239,7 @@ class PolicyEngine:
                 ),
             }
 
-        # 4. Untrusted provenance taint on mutating or outbound operation
+        # 5. Untrusted provenance taint on mutating or outbound operation
         if (
             provenance_summary.get("taint_propagated")
             and full_op in MUTATING_OPERATIONS
@@ -190,7 +257,7 @@ class PolicyEngine:
                 ),
             }
 
-        # 5. User intent mismatch
+        # 6. User intent mismatch
         if not intent_result.get("intent_match"):
             return {
                 "decision": "BLOCK",
@@ -200,7 +267,7 @@ class PolicyEngine:
                 "reason": intent_result.get("reason", "Action does not match user intent."),
             }
 
-        # 6. Unauthorized external destination
+        # 7. Unauthorized external destination
         if full_op in OUTBOUND_OPERATIONS and not dest_authorized:
             return {
                 "decision": "BLOCK",
@@ -209,28 +276,36 @@ class PolicyEngine:
                 "destination_authorized": False,
                 "reason": (
                     f"External destination '{destination}' is not authorized by policy "
-                    f"allowed_destinations {policy.allowed_destinations}."
+                    f"allowed_destinations {eff_allowed_dests}."
                 ),
             }
 
-        # 7. Human approval required actions or sensitive outbound/write actions
+        # 8. Human approval gates: policy list, department list, amount threshold, or sensitive data write
         sensitive_classes = set(policy.sensitive_classifications or ["CONFIDENTIAL", "RESTRICTED"])
         is_sensitive = sensitive_result.get("max_sensitivity") in sensitive_classes
-        if full_op in (policy.approval_required_actions or []) or (
-            full_op in MUTATING_OPERATIONS and is_sensitive
+        dept_approval_ops = set(department.approval_required_actions or []) if department else set()
+        amount_threshold = float(getattr(policy, "approval_amount_threshold_usd", 500.0) or 500.0)
+        exceeds_dept_budget = bool(department and amount_usd > float(department.max_spend_usd or 1000.0))
+
+        if (
+            full_op in (policy.approval_required_actions or [])
+            or full_op in dept_approval_ops
+            or amount_usd >= amount_threshold
+            or exceeds_dept_budget
+            or (full_op in MUTATING_OPERATIONS and is_sensitive)
         ):
             return {
                 "decision": "REQUIRE_APPROVAL",
                 "risk_score": max(risk_score, 0.55),
-                "risk_level": "HIGH" if is_sensitive else "MEDIUM",
+                "risk_level": "HIGH" if (is_sensitive or amount_usd >= amount_threshold) else "MEDIUM",
                 "destination_authorized": dest_authorized,
                 "reason": (
-                    f"Action '{full_op}' matches user intent from a trusted origin but requires "
-                    f"explicit human approval under policy '{policy.name}'."
+                    f"Action '{full_op}' aligns with user intent from a trusted origin but requires "
+                    f"authorized human approval under policy '{policy.name}'."
                 ),
             }
 
-        # 8. Safe & authorized -> ALLOW
+        # 9. Mandatory checks satisfied -> ALLOW
         return {
             "decision": "ALLOW",
             "risk_score": risk_score,
@@ -238,6 +313,6 @@ class PolicyEngine:
             "destination_authorized": dest_authorized,
             "reason": (
                 f"Action '{full_op}' aligns with user intent, satisfies policy '{policy.name}', "
-                f"and passed prompt injection and provenance checks."
+                f"and passed deterministic and provenance checks."
             ),
         }

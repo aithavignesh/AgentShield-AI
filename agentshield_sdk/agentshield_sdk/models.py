@@ -44,12 +44,14 @@ class GatewayDecisionResult(BaseModel):
     destination_authorized: bool = False
     approval_request_id: Optional[str] = None
     audit_reference: Optional[str] = None
+    execution_capability_token: Optional[str] = None
     agent_id: Optional[str] = None
     session_id: Optional[str] = None
     request_id: Optional[str] = None
     provenance_ids: List[str] = Field(default_factory=list)
     latency_ms: float = 0.0
     idempotent_replay: bool = False
+    request_signed: bool = False
 
     @property
     def is_allowed(self) -> bool:
@@ -72,12 +74,16 @@ class AgentProfile(BaseModel):
     registered_tools: List[str] = Field(default_factory=list)
     allowed_operations: List[str] = Field(default_factory=list)
     status: str = "ACTIVE"
+    execution_state: str = "ACTIVE"
+    trust_tier: str = "STANDARD"
+    can_delegate: bool = False
 
 
 class GatewayHealth(BaseModel):
     status: str
     gateway_version: str
     fail_closed: bool
+    ai_threat_detection_enabled: bool = True
     active_policy: Optional[str] = None
     active_policy_version: Optional[int] = None
     replay_protection: bool = True

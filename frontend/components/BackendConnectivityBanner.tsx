@@ -23,17 +23,17 @@ export function BackendConnectivityBanner({
   return (
     <div
       role="alert"
-      className="border-b border-[#DC2626]/30 bg-[#DC2626]/10 px-4 py-2.5 text-xs text-[#b91c1c] dark:text-[#fca5a5] lg:px-6"
+      className="border-b border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-xs text-[#991B1B] dark:border-[#EF4444]/30 dark:bg-[#C62828]/12 dark:text-[#fca5a5] lg:px-6"
     >
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-[#DC2626] dark:text-[#f87171]" />
+          <AlertTriangle className="h-4 w-4 shrink-0 text-[#C62828] dark:text-[#f87171]" />
           <div className="min-w-0">
             <p className="font-semibold">
               Backend API Unreachable ({health.apiUrl})
             </p>
             <p className="truncate text-[11px] opacity-90">
-              {health.error || "Verify FastAPI is listening on port 8000 and CORS allows this browser origin."}
+              {health.error || "Verify FastAPI is listening and CORS allows this browser origin."}
             </p>
           </div>
         </div>
@@ -54,13 +54,13 @@ export function BackendConnectivityBanner({
                 value={draftUrl}
                 onChange={(e) => setDraftUrl(e.target.value)}
                 placeholder="http://localhost:8000"
-                className="h-7 w-56 rounded border border-[#DC2626]/40 bg-surface px-2 font-mono text-[11px] text-foreground focus:outline-none"
+                className="h-7 w-56 rounded-lg border border-[#FECACA] bg-surface px-2.5 font-mono text-[11px] text-foreground focus:border-[#C62828] focus:outline-none"
               />
               <button
                 type="submit"
-                className="h-7 rounded bg-[#356DF3] px-2.5 text-[11px] font-medium text-white hover:bg-[#2959d1]"
+                className="h-7 rounded-lg bg-[#C62828] px-2.5 text-[11px] font-semibold text-white hover:bg-[#991B1B]"
               >
-                Save & Retry
+                Save &amp; Retry
               </button>
               <button
                 type="button"
@@ -70,7 +70,7 @@ export function BackendConnectivityBanner({
                   setEditing(false);
                   onRetry();
                 }}
-                className="h-7 rounded border border-border bg-surface px-2 text-[11px] text-muted hover:text-foreground"
+                className="h-7 rounded-lg border border-border bg-surface px-2 text-[11px] text-muted hover:text-foreground"
               >
                 Auto
               </button>
@@ -82,7 +82,7 @@ export function BackendConnectivityBanner({
                 setDraftUrl(getApiBase());
                 setEditing(true);
               }}
-              className="inline-flex h-7 items-center gap-1 rounded border border-[#DC2626]/30 bg-surface px-2.5 text-[11px] font-medium text-foreground hover:bg-surface-subtle"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#FECACA] bg-surface px-2.5 text-[11px] font-medium text-foreground hover:bg-surface-subtle"
             >
               <Settings2 className="h-3 w-3" />
               Change API URL
@@ -92,7 +92,7 @@ export function BackendConnectivityBanner({
             type="button"
             disabled={checking}
             onClick={onRetry}
-            className="inline-flex h-7 items-center gap-1 rounded bg-[#DC2626] px-2.5 text-[11px] font-medium text-white hover:bg-[#b91c1c] disabled:opacity-60"
+            className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#C62828] px-2.5 text-[11px] font-semibold text-white hover:bg-[#991B1B] disabled:opacity-60"
           >
             <RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} />
             Retry

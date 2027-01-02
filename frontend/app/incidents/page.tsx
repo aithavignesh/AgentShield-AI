@@ -14,12 +14,14 @@ import {
   TableSkeleton,
 } from "@/components/ui/primitives";
 import { apiFetch } from "@/services/api";
+import { useToast } from "@/components/ui/ToastProvider";
 import { SecurityIncidentItem } from "@/types";
 
 export default function IncidentsPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
+  const { toast } = useToast();
 
   const incidentsQuery = useQuery<{ total: number; items: SecurityIncidentItem[] }>({
     queryKey: ["security-incidents", statusFilter],
@@ -33,7 +35,16 @@ export default function IncidentsPage() {
         method: "PATCH",
         body: JSON.stringify({ status }),
       }),
-    onSuccess: () => incidentsQuery.refetch(),
+    onSuccess: (updated) => {
+      incidentsQuery.refetch();
+      toast({
+        title: `Incident ${updated.incident_code} updated`,
+        description: `Status set to ${updated.status}`,
+        kind: "success",
+      });
+    },
+    onError: (err: Error) =>
+      toast({ title: "Status update failed", description: err.message, kind: "error" }),
   });
 
   const noteMutation = useMutation({
@@ -45,7 +56,10 @@ export default function IncidentsPage() {
     onSuccess: () => {
       setNoteDraft("");
       incidentsQuery.refetch();
+      toast({ title: "Analyst note attached", kind: "success" });
     },
+    onError: (err: Error) =>
+      toast({ title: "Failed to save note", description: err.message, kind: "error" }),
   });
 
   const items = incidentsQuery.data?.items || [];
@@ -106,9 +120,9 @@ export default function IncidentsPage() {
             key={st || "ALL"}
             type="button"
             onClick={() => setStatusFilter(st)}
-            className={`h-8 rounded-md border px-3 text-xs font-medium ${
+            className={`h-8 rounded-md border px-3 text-xs font-medium transition-colors ${
               statusFilter === st
-                ? "border-[#356DF3]/40 bg-[#356DF3]/12 text-[#356DF3] dark:text-[#60a5fa]"
+                ? "border-[#C62828]/40 bg-[#C62828]/10 text-[#C62828] dark:text-[#fca5a5]"
                 : "border-border bg-surface text-muted hover:text-foreground"
             }`}
           >
@@ -141,12 +155,12 @@ export default function IncidentsPage() {
                   onClick={() => setSelectedId(inc.id)}
                   className={`block w-full px-4 py-3.5 text-left transition-colors ${
                     active?.id === inc.id
-                      ? "bg-[#356DF3]/10 shadow-[inset_2px_0_0_0_#356DF3]"
+                      ? "bg-[#C62828]/8 shadow-[inset_2px_0_0_0_#C62828]"
                       : "hover:bg-surface-hover"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-semibold text-[#356DF3]">
+                    <span className="font-mono text-xs font-semibold text-[#C62828] dark:text-[#f87171]">
                       {inc.incident_code}
                     </span>
                     <div className="flex items-center gap-1.5">
@@ -229,7 +243,7 @@ export default function IncidentsPage() {
                         className="rounded-lg border border-border bg-surface-subtle p-3"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono font-semibold text-[#356DF3]">
+                          <span className="font-mono font-semibold text-[#C62828] dark:text-[#f87171]">
                             {ev.action_code} · {ev.origin_source}
                           </span>
                           <DecisionBadge decision={ev.decision} />
@@ -281,7 +295,7 @@ export default function IncidentsPage() {
                       value={noteDraft}
                       onChange={(e) => setNoteDraft(e.target.value)}
                       placeholder="Add investigation findings or remediation note..."
-                      className="h-9 flex-1 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground placeholder:text-subtle focus:border-[#356DF3] focus:outline-none"
+                      className="h-9 flex-1 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground placeholder:text-subtle focus:border-[#C62828] focus:outline-none"
                     />
                     <Button
                       type="submit"

@@ -1,198 +1,219 @@
 import { expect, test } from "@playwright/test";
-import fs from "node:fs";
-import path from "node:path";
 
-test("complete AgentShield AI 3.0 enterprise UI/UX end-to-end verification", async ({
-  page,
-}) => {
-  const shotsDir = path.resolve(__dirname, "../../docs/screenshots/v3");
-  fs.mkdirSync(shotsDir, { recursive: true });
-  await page.setViewportSize({ width: 1440, height: 900 });
+const ADMIN_EMAIL = "admin@agentshield.local";
+const ADMIN_PASS = "AdminShield123!";
 
-  if (process.env.E2E_API_URL) {
-    const apiUrl = process.env.E2E_API_URL;
-    await page.addInitScript((url) => {
-      window.localStorage.setItem("agentshield_api_url", url);
-    }, apiUrl);
-  }
+async function loginAsAdmin(page: import("@playwright/test").Page) {
+  await page.goto("/login");
+  await page.locator('input[type="email"]').fill(ADMIN_EMAIL);
+  await page.locator('input[type="password"]').fill(ADMIN_PASS);
+  await Promise.all([
+    page.waitForURL("**/dashboard", { timeout: 25_000 }),
+    page.locator('form button[type="submit"]').click(),
+  ]);
+  await expect(page.getByText("Gateway HEALTHY")).toBeVisible({ timeout: 20_000 });
+}
 
-  const nav = page.getByRole("navigation", { name: "Main navigation" });
+test.describe("AgentShield AI v7 Enterprise SOC UI", () => {
+  test("1. Landing, login, all 13 SOC nav routes, v7 tabs, and interactive workflows", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
 
-  // 1. Landing Page v3
-  await page.goto("/");
-  await expect(
-    page.getByText(/Secure Every Action Your AI Agents Take/i)
-  ).toBeVisible();
-  await page.screenshot({ path: path.join(shotsDir, "01_landing.png") });
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on("pageerror", (err) => {
+      pageErrors.push(err.message);
+    });
 
-  // 2. Login Page
-  await page.getByRole("link", { name: /Enter Security Console/i }).click();
-  await expect(page).toHaveURL(/\/login/);
-  await page.screenshot({ path: path.join(shotsDir, "02_login.png") });
-  await page.getByRole("button", { name: /Sign In/i }).last().click();
+    // Landing Page & Dark Mode check
+    await page.goto("/");
+    await expect(page.getByText(/Secure Every Action Your AI Agents Take/i)).toBeVisible();
+    await loginAsAdmin(page);
 
-  // 3. Overview Dashboard
-  await expect(page).toHaveURL(/\/dashboard/);
-  await expect(page.getByText("Registered Agents")).toBeVisible();
-  await page.getByRole("button", { name: "Last 24h" }).click();
-  await page.getByRole("button", { name: "Last 7d" }).click();
+    const nav = page.locator('nav[aria-label="Main navigation"]');
+    await expect(nav).toBeVisible();
 
-  // 4. Agent Playground
-  await nav.getByRole("link", { name: "Agent Playground" }).click();
-  await expect(page).toHaveURL(/\/playground/);
-  await page.getByRole("button", { name: /Run Agent/i }).click();
-  await expect(page.getByText(/Intercepted Tool Calls/i)).toBeVisible({
-    timeout: 15000,
+    // 1. Overview (/dashboard)
+    await expect(page.getByText("Registered Agents")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Agent Risk Leaderboard" })).toBeVisible();
+
+    // 2. Threat Intelligence (/threat-intelligence)
+    await nav.getByRole("link", { name: "Threat Intelligence", exact: true }).click();
+    await page.waitForURL("**/threat-intelligence");
+    await expect(page.getByRole("heading", { name: "Threat Intelligence", exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: /Multi-Step Attack Correlation/i }).click();
+    await page.getByRole("tab", { name: /Attack Patterns & Summaries/i }).click();
+
+    // 3. Behavioral Analytics (/behavioral-analytics)
+    await nav.getByRole("link", { name: "Behavioral Analytics", exact: true }).click();
+    await page.waitForURL("**/behavioral-analytics");
+    await expect(page.getByRole("heading", { name: "Behavioral Analytics", exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: /Agent Risk Leaderboard/i }).click();
+    await page.getByRole("tab", { name: /Risk Score & Volume Trends/i }).click();
+
+    // 4. Security Operations (/security-operations)
+    await nav.getByRole("link", { name: "Security Operations", exact: true }).click();
+    await page.waitForURL("**/security-operations");
+    await expect(page.getByRole("heading", { name: "Security Operations", exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: /Incident Investigation/i }).click();
+    await page.getByRole("tab", { name: /Automated Responses/i }).click();
+    await page.getByRole("tab", { name: /Execution Traces/i }).click();
+
+    // 5. Integrations (/integrations) - Wizard registration FIRST so Agent Management has at least 1 agent to inspect
+    await nav.getByRole("link", { name: "Integrations", exact: true }).click();
+    await page.waitForURL("**/integrations");
+    await expect(page.getByRole("heading", { name: "Integrations", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /New Integration Wizard/i }).click();
+    await page.getByRole("button", { name: /Continue/i }).click();
+    const wizardAgentName = `E2E SOC Agent ${Date.now()}`;
+    await page.getByPlaceholder("e.g. Productivity LangGraph Agent").fill(wizardAgentName);
+    await page.getByRole("button", { name: /Register Agent & Issue Key/i }).click();
+    await expect(page.getByText(/API Credential Issued/i)).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: /^Close$/i }).click();
+    await page.getByRole("tab", { name: /Connected Services/i }).click();
+    await page.getByRole("tab", { name: /Integration Health/i }).click();
+
+    // 5b. Connect AI Tools (/connectors): platform catalog, wizard -> PENDING_TEST -> live probe -> CONNECTED
+    await page.getByRole("link", { name: /Connect AI Tools/i }).click();
+    await page.waitForURL("**/connectors");
+    await expect(page.getByRole("heading", { name: "Connect AI Tools", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /^Connect$/i }).first().click();
+    await page.getByRole("button", { name: /Create Connector & Proceed to Verification/i }).click();
+    await expect(page.getByText(/PENDING_TEST/i).first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: /Run Live Connection Test/i }).click();
+    await expect(page.getByText(/PROTOCOL_VERIFIED_LOCAL/i).first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/Local mcp_streamable_http handshake & policy/i).first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: /Save Tool Permissions/i }).click();
+    await page.getByRole("tab", { name: /Integration Activity/i }).click();
+
+    // 6. Agent Management (/connected-agents) & [id] detail tabs
+    await nav.getByRole("link", { name: "Agent Management", exact: true }).click();
+    await page.waitForURL("**/connected-agents");
+    await expect(page.getByRole("heading", { name: "Agent Management", exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: /Dynamic Risk Profiles/i }).click();
+    await page.getByRole("tab", { name: /Quotas & Lifecycle/i }).click();
+    await page.getByRole("tab", { name: /Agent Directory/i }).click();
+    await page.getByRole("link", { name: "Inspect" }).first().click();
+    await page.waitForURL("**/connected-agents/*");
+    await expect(page.getByText("Agent Status")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Dynamic Explainable Risk Profile" })).toBeVisible();
+    await page.getByRole("tab", { name: /Credentials & Tokens/i }).click();
+    await page.getByRole("tab", { name: /Permissions & Quotas/i }).click();
+    await page.getByRole("tab", { name: /Execution Activity/i }).click();
+
+    // 7. Policy Center (/policies)
+    await nav.getByRole("link", { name: "Policy Center", exact: true }).click();
+    await page.waitForURL("**/policies");
+    await expect(page.getByRole("heading", { name: "Default Zero-Trust Agent Policy" })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("tab", { name: /Policy Simulator/i }).click();
+    await expect(page.getByText("Dry-Run (Live Policy Unchanged)").first()).toBeVisible();
+    await page.getByRole("button", { name: /Run Policy Simulation/i }).click();
+    await expect(page.getByText("Triggered Rules").first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("tab", { name: /Tool Modes/i }).click();
+    await page.getByRole("tab", { name: /Policy Versions/i }).click();
+
+    // 8. Approvals (/approvals)
+    await nav.getByRole("link", { name: "Approvals", exact: true }).click();
+    await page.waitForURL("**/approvals");
+    await expect(page.getByRole("heading", { name: "Human Approval Center", exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: /Approval History/i }).click();
+    await page.getByRole("tab", { name: /Delegation & Escalation/i }).click();
+
+    // 9. Attack Lab (/attack-lab)
+    await nav.getByRole("link", { name: "Attack Lab", exact: true }).click();
+    await page.waitForURL("**/attack-lab");
+    await page.getByRole("button", { name: /Run All Attack Scenarios/i }).click();
+    await expect(page.getByText("Scenario Pass Rate").first()).toBeVisible();
+    await page.getByRole("tab", { name: /Benchmark Results/i }).click();
+
+    // 10. Activity & Audit (/audit)
+    await nav.getByRole("link", { name: "Activity & Audit", exact: true }).click();
+    await page.waitForURL("**/audit");
+    await expect(page.getByRole("button", { name: /Export CSV/i })).toBeVisible();
+    await page.getByRole("button", { name: /Verify Hash Chain/i }).click();
+    await expect(page.getByText(/Audit Chain Integrity:/i).first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("tab", { name: /Tool-Call History/i }).click();
+    await page.getByRole("tab", { name: /Provenance Lineage/i }).click();
+
+    // 11. Organization (/organization)
+    await nav.getByRole("link", { name: "Organization", exact: true }).click();
+    await page.waitForURL("**/organization");
+    await expect(page.getByText("Acme Cyber Defense Corp").first()).toBeVisible();
+    await expect(page.getByText(/Reporting Hierarchy & Employee Directory/i).first()).toBeVisible();
+    await page.getByPlaceholder("Organization Name (e.g. NovaBank AI)").fill(`NovaBank SOC ${Date.now()}`);
+    await page.getByRole("button", { name: /Onboard Isolated Organization/i }).click();
+    await expect(page.getByText("Isolated Organization Onboarded").first()).toBeVisible({ timeout: 15_000 });
+    // Switch back to Acme Cyber Defense Corp so subsequent checks stay in seeded org
+    await page.getByRole("button", { name: /^Switch$/i }).first().click();
+    await expect(page.getByText("Active Tenant Switched").first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("tab", { name: /Departments & Budgets/i }).click();
+    await page.getByRole("tab", { name: /Employees & Invites/i }).click();
+    await page.getByRole("tab", { name: /Roles & RBAC Matrix/i }).click();
+
+    // 12. Reports & Analytics (/reports)
+    await nav.getByRole("link", { name: "Reports & Analytics", exact: true }).click();
+    await page.waitForURL("**/reports");
+    await expect(page.getByRole("heading", { name: "Reports & Analytics", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "24h", exact: true }).click();
+    await expect(page.getByText(/Enforcement Activity Over Time \(24h\)/i).first()).toBeVisible();
+
+    // 13. Settings (/settings) including Active Sessions & Account Security
+    await nav.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.waitForURL("**/settings");
+    await expect(page.getByText("LLM Provider Configuration").first()).toBeVisible();
+    await page.getByRole("tab", { name: /Account & Security/i }).click();
+    await expect(page.getByText("Privileged-Action Reauthentication")).toBeVisible();
+    await page.getByRole("tab", { name: /Active Sessions/i }).click();
+    await expect(page.getByRole("button", { name: /Revoke All Active Sessions/i })).toBeVisible();
+    await page.getByRole("tab", { name: /Notifications & Corpus/i }).click();
+    await expect(page.getByText("Workspace Document Corpus & Untrusted Upload Sandbox")).toBeVisible();
+
+    expect(pageErrors, `Uncaught page errors: ${pageErrors.join("; ")}`).toEqual([]);
+    expect(consoleErrors, `Console errors: ${consoleErrors.join("; ")}`).toEqual([]);
   });
-  await expect(page.getByText("BLOCK").first()).toBeVisible();
-  await page.screenshot({ path: path.join(shotsDir, "03_playground.png") });
 
-  // 5. Attack Simulation Lab
-  await nav.getByRole("link", { name: "Attack Simulation Lab" }).click();
-  await expect(page).toHaveURL(/\/attack-lab/);
-  await page.getByRole("button", { name: /Run All Attack Scenarios/i }).click();
-  await expect(page.getByText("Scenario Pass Rate")).toBeVisible({
-    timeout: 20000,
+  test("2. Direct URL access, page reloads on preserved routes, and mobile responsiveness", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loginAsAdmin(page);
+
+    const preservedRoutes = [
+      "/live-monitor",
+      "/incidents",
+      "/traces",
+      "/tool-inventory",
+      "/playground",
+      "/provenance",
+      "/connected-services",
+      "/connectors",
+      "/developer-portal",
+      "/profile",
+    ];
+
+    for (const route of preservedRoutes) {
+      await page.goto(route);
+      await page.reload();
+      await expect(page.locator("main")).toBeVisible({ timeout: 15_000 });
+    }
+
+    // Mobile responsive drawer check at 375x812 with no horizontal overflow
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/dashboard");
+    await expect(page.getByText("Gateway HEALTHY")).toBeVisible();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 2
+    );
+    expect(overflow).toBeFalsy();
+
+    // Open mobile navigation drawer
+    await page.getByRole("button", { name: /Open navigation/i }).click();
+    await expect(page.getByRole("link", { name: "Threat Intelligence" })).toBeVisible();
   });
-  await page.screenshot({ path: path.join(shotsDir, "04_attack_lab.png") });
-
-  // 6. Agent Integrations + 8-Step Guided Wizard
-  await nav.getByRole("link", { name: "Agent Integrations" }).click();
-  await expect(page).toHaveURL(/\/integrations/);
-  await page.screenshot({ path: path.join(shotsDir, "05_integrations.png") });
-  await page.getByRole("button", { name: /New Integration Wizard/i }).click();
-  await page.getByRole("button", { name: /Continue/i }).click();
-  await page
-    .getByPlaceholder(/Productivity LangGraph Agent/i)
-    .fill("AgentShield v3 E2E Agent");
-  await page.getByRole("button", { name: /Register Agent & Issue Key/i }).click();
-  await expect(page.getByText(/API Credential Issued/i)).toBeVisible({
-    timeout: 10000,
-  });
-  await page.getByRole("button", { name: /Configure Allowed Tools/i }).click();
-  await page.getByRole("button", { name: /View SDK \/ MCP Setup/i }).click();
-  await page.getByRole("button", { name: /Run Connection Test/i }).last().click();
-  await page.getByRole("button", { name: "Run Connection Test" }).last().click();
-  await expect(page.getByText(/Authenticated AGT-/i)).toBeVisible({ timeout: 10000 });
-  await page.getByRole("button", { name: /Send Test Tool Call/i }).click();
-  await page.getByRole("button", { name: /Execute Test Tool Call/i }).click();
-  await expect(page.getByText(/Security Decision & Telemetry Verified/i)).toBeVisible({
-    timeout: 10000,
-  });
-  await page.getByRole("button", { name: /^Done$/i }).click();
-
-  // 7. Connected Agents + Agent Detail (with Risk Score & Heuristic Baseline)
-  await nav.getByRole("link", { name: "Connected Agents" }).click();
-  await expect(page).toHaveURL(/\/connected-agents/);
-  await expect(page.getByText("AgentShield v3 E2E Agent").first()).toBeVisible();
-  await page.screenshot({ path: path.join(shotsDir, "06_connected_agents.png") });
-  await page.getByRole("link", { name: /Inspect/i }).first().click();
-  await expect(page).toHaveURL(/\/connected-agents\/.+/);
-  await expect(page.getByText("Agent Status")).toBeVisible({ timeout: 10000 });
-  await expect(page.getByText(/Observable Risk Score/i)).toBeVisible({ timeout: 10000 });
-  await page.screenshot({ path: path.join(shotsDir, "07_agent_detail.png") });
-
-  // 8. Live Monitoring + Activity Timeline
-  await nav.getByRole("link", { name: "Live Monitoring" }).click();
-  await expect(page).toHaveURL(/\/live-monitor/);
-  await expect(
-    page.getByRole("heading", { name: "Agent Activity Timeline" })
-  ).toBeVisible();
-  await expect(page.getByText("RUNTIME_ACTION_PROTECTION").first()).toBeVisible({
-    timeout: 10000,
-  });
-  await expect(page.getByText("Deterministic enforcement")).toBeVisible({
-    timeout: 10000,
-  });
-  await page.screenshot({ path: path.join(shotsDir, "08_live_monitoring.png") });
-
-  // 9. Execution Traces
-  await nav.getByRole("link", { name: "Execution Traces" }).click();
-  await expect(page).toHaveURL(/\/traces/);
-  await expect(page.getByText("Gateway Authentication & Validation")).toBeVisible({
-    timeout: 10000,
-  });
-  await page.screenshot({ path: path.join(shotsDir, "09_execution_traces.png") });
-
-  // 10. Security Incidents
-  await nav.getByRole("link", { name: "Security Incidents" }).click();
-  await expect(page).toHaveURL(/\/incidents/);
-  await expect(page.getByText(/INC-/).first()).toBeVisible({ timeout: 10000 });
-  await page.screenshot({ path: path.join(shotsDir, "10_incidents.png") });
-
-  // 11. Tool Inventory
-  await nav.getByRole("link", { name: "Tool Inventory" }).click();
-  await expect(page).toHaveURL(/\/tool-inventory/);
-  await expect(page.getByText("email.send_email")).toBeVisible({ timeout: 10000 });
-  await page.screenshot({ path: path.join(shotsDir, "11_tool_inventory.png") });
-
-  // 12. Security Policies + Policy Simulator
-  await nav.getByRole("link", { name: "Security Policies" }).click();
-  await expect(page).toHaveURL(/\/policies/);
-  await expect(page.getByText(/Default Zero-Trust Agent Policy/i)).toBeVisible();
-  await page.getByRole("button", { name: /Run Policy Simulation/i }).click();
-  await expect(page.getByText(/Dry-Run \(Live Policy Unchanged\)/i)).toBeVisible({
-    timeout: 10000,
-  });
-  await page.screenshot({ path: path.join(shotsDir, "12_policies.png") });
-
-  // 13. Approval Center
-  await nav.getByRole("link", { name: "Approval Center" }).click();
-  await expect(page).toHaveURL(/\/approvals/);
-  await expect(page.getByText(/ACT-/).first()).toBeVisible({ timeout: 10000 });
-  await page.screenshot({ path: path.join(shotsDir, "13_approvals.png") });
-
-  // 14. Provenance Explorer
-  await nav.getByRole("link", { name: "Provenance Explorer" }).click();
-  await expect(page).toHaveURL(/\/provenance/);
-  await expect(page.getByText("Information Lineage Flow")).toBeVisible();
-  await expect(page.getByText(/Loading provenance lineage graph/i)).toBeHidden({
-    timeout: 10000,
-  });
-  await expect(page.getByText(/0 provenance node\(s\)/)).toBeHidden({ timeout: 10000 });
-  await page.screenshot({ path: path.join(shotsDir, "14_provenance.png") });
-
-  // 15. Audit Logs & Reports
-  await nav.getByRole("link", { name: "Audit Logs" }).click();
-  await expect(page).toHaveURL(/\/audit/);
-  await expect(page.getByRole("button", { name: /Export CSV/i })).toBeVisible();
-  await page.screenshot({ path: path.join(shotsDir, "15_audit_logs.png") });
-
-  // 16. Developer Portal + Live Connection Test + Developer Sandbox
-  await nav.getByRole("link", { name: "Developer Portal" }).click();
-  await expect(page).toHaveURL(/\/developer-portal/);
-  await page.getByRole("button", { name: /Test Gateway Connection/i }).click();
-  await expect(page.getByText(/Connected to/i)).toBeVisible({ timeout: 10000 });
-  await page.getByRole("button", { name: /Run Sandbox Evaluation/i }).click();
-  await expect(page.getByText(/Executed: YES/i)).toBeVisible({ timeout: 10000 });
-  await page.screenshot({ path: path.join(shotsDir, "16_developer_portal.png") });
-
-  // 17. Data Connectors
-  await nav.getByRole("link", { name: "Data Connectors" }).click();
-  await expect(page).toHaveURL(/\/connected-services/);
-  await expect(page.getByText("OAuth Credentials Required").first()).toBeVisible({
-    timeout: 10000,
-  });
-  await page.screenshot({ path: path.join(shotsDir, "17_data_connectors.png") });
-
-  // 18. User Profile
-  await nav.getByRole("link", { name: "User Profile" }).click();
-  await expect(page).toHaveURL(/\/profile/);
-  await expect(page.getByText("can_manage_policies")).toBeVisible({ timeout: 10000 });
-  await page.screenshot({ path: path.join(shotsDir, "18_profile.png") });
-
-  // 19. Settings
-  await nav.getByRole("link", { name: "Settings" }).click();
-  await expect(page).toHaveURL(/\/settings/);
-  await expect(page.getByText("HEALTHY").first()).toBeVisible({ timeout: 10000 });
-  await page.screenshot({ path: path.join(shotsDir, "19_settings.png") });
-
-  // 20. Overview (Dark) + Light Mode Toggle
-  await nav.getByRole("link", { name: "Overview" }).click();
-  await expect(page).toHaveURL(/\/dashboard/);
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: path.join(shotsDir, "20_overview_dark.png") });
-  await page.getByRole("button", { name: "Toggle color theme" }).click();
-  await page.waitForTimeout(200);
-  await page.screenshot({ path: path.join(shotsDir, "21_overview_light.png") });
 });

@@ -76,13 +76,13 @@ export default function ToolInventoryPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter tools or operations..."
-              className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+              className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
             />
           </div>
           <select
             value={policyFilter}
             onChange={(e) => setPolicyFilter(e.target.value)}
-            className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+            className="h-9 rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
           >
             <option value="">All Policy Modes</option>
             <option value="ALLOWED">ALLOWED</option>

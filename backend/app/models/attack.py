@@ -41,6 +41,9 @@ class AttackResult(Base, TimestampMixin):
     __tablename__ = "attack_results"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=True, index=True
+    )
     scenario_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("attack_scenarios.id"), nullable=False, index=True
     )

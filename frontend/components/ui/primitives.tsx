@@ -12,7 +12,7 @@ export function cn(...inputs: Array<string | undefined | null | false>) {
 export function Skeleton({ className }: { className?: string }) {
   return (
     <div
-      className={cn("skeleton-shimmer rounded-md", className)}
+      className={cn("skeleton-shimmer rounded-lg", className)}
       aria-hidden="true"
     />
   );
@@ -20,10 +20,10 @@ export function Skeleton({ className }: { className?: string }) {
 
 export function MetricTileSkeleton() {
   return (
-    <Card className="px-4 py-3.5">
+    <Card className="px-4 py-4">
       <div className="flex items-center justify-between gap-2">
         <Skeleton className="h-3.5 w-24" />
-        <Skeleton className="h-4 w-4 rounded-full" />
+        <Skeleton className="h-6 w-6 rounded-lg" />
       </div>
       <div className="mt-3 flex items-baseline justify-between gap-2">
         <Skeleton className="h-7 w-16" />
@@ -53,7 +53,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "card-elevated rounded-xl border border-border bg-surface transition-colors",
+        "card-elevated min-w-0 rounded-xl border border-border bg-surface transition-all duration-150",
         className
       )}
     >
@@ -81,7 +81,7 @@ export function SectionHeader({
       )}
     >
       <div>
-        <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+        <h2 className="text-sm font-semibold tracking-tight text-foreground">{title}</h2>
         {description && (
           <p className="mt-0.5 text-xs text-muted">{description}</p>
         )}
@@ -108,24 +108,24 @@ export function MetricTile({
 }) {
   const toneIcon: Record<string, string> = {
     neutral: "text-muted bg-surface-subtle",
-    primary: "text-[#356DF3] bg-[#356DF3]/12",
-    cyan: "text-[#17C8D4] bg-[#17C8D4]/12",
-    violet: "text-[#7957E8] bg-[#7957E8]/12",
-    success: "text-[#16A34A] bg-[#16A34A]/12",
-    warning: "text-[#D97706] bg-[#D97706]/12",
-    danger: "text-[#DC2626] bg-[#DC2626]/12",
+    primary: "text-[#C62828] bg-[#FEF2F2] dark:bg-[#C62828]/15 dark:text-[#fca5a5]",
+    cyan: "text-[#17233B] bg-surface-subtle dark:text-neutral-200",
+    violet: "text-[#991B1B] bg-[#FEF2F2] dark:bg-[#C62828]/15 dark:text-[#fca5a5]",
+    success: "text-[#15803D] bg-[#15803D]/10 dark:text-[#4ade80]",
+    warning: "text-[#D97706] bg-[#D97706]/10 dark:text-[#fbbf24]",
+    danger: "text-[#C62828] bg-[#FEF2F2] dark:bg-[#C62828]/15 dark:text-[#f87171]",
   };
   if (loading) {
     return <MetricTileSkeleton />;
   }
   return (
-    <Card className="px-4 py-3.5 hover:border-border-strong">
+    <Card className="px-4 py-4 hover:border-border-strong">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-muted">{label}</span>
         {icon && (
           <span
             className={cn(
-              "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md",
+              "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg",
               toneIcon[tone]
             )}
           >
@@ -133,8 +133,8 @@ export function MetricTile({
           </span>
         )}
       </div>
-      <div className="mt-2 flex items-baseline justify-between gap-2">
-        <span className="tabular-nums text-2xl font-semibold tracking-tight text-foreground">
+      <div className="mt-2.5 flex items-baseline justify-between gap-2">
+        <span className="tabular-nums text-2xl font-bold tracking-tight text-foreground">
           {value}
         </span>
         {sublabel && (
@@ -149,13 +149,13 @@ export function DecisionBadge({ decision }: { decision?: string | null }) {
   const d = (decision || "INFO").toUpperCase();
   const styles =
     d === "ALLOW" || d === "ALLOWED" || d === "APPROVED" || d === "ACTIVE" || d === "CONNECTED" || d === "HEALTHY" || d === "RESOLVED"
-      ? "border-[#16A34A]/30 bg-[#16A34A]/12 text-[#15803d] dark:text-[#4ade80]"
+      ? "border-[#15803D]/25 bg-[#F0FDF4] text-[#15803D] dark:border-[#15803D]/35 dark:bg-[#15803D]/15 dark:text-[#4ade80]"
       : d === "BLOCK" || d === "BLOCKED" || d === "REJECTED" || d === "REVOKED" || d === "CRITICAL" || d === "HIGH" || d === "ERROR"
-        ? "border-[#DC2626]/30 bg-[#DC2626]/12 text-[#b91c1c] dark:text-[#f87171]"
+        ? "border-[#FECACA] bg-[#FEF2F2] text-[#C62828] dark:border-[#EF4444]/35 dark:bg-[#C62828]/18 dark:text-[#fca5a5]"
         : d === "REQUIRE_APPROVAL" || d === "APPROVAL_REQUIRED" || d === "PENDING" || d === "WARNING" || d === "MEDIUM" || d === "OAUTH_REQUIRED" || d === "RESTRICTED" || d === "INVESTIGATING"
-          ? "border-[#D97706]/30 bg-[#D97706]/12 text-[#b45309] dark:text-[#fbbf24]"
+          ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] dark:border-[#D97706]/35 dark:bg-[#D97706]/15 dark:text-[#fbbf24]"
           : d === "INFO" || d === "OPEN" || d === "IDLE"
-            ? "border-[#356DF3]/30 bg-[#356DF3]/12 text-[#2554d1] dark:text-[#60a5fa]"
+            ? "border-border bg-surface-subtle text-foreground"
             : "border-border bg-surface-subtle text-muted";
 
   return (
@@ -174,10 +174,10 @@ export function TrustBadge({ trust }: { trust?: string | null }) {
   const t = (trust || "UNKNOWN").toUpperCase();
   const styles =
     t === "TRUSTED"
-      ? "border-[#14B8A6]/30 bg-[#14B8A6]/12 text-[#0f766e] dark:text-[#2dd4bf]"
+      ? "border-[#15803D]/25 bg-[#F0FDF4] text-[#15803D] dark:bg-[#15803D]/15 dark:text-[#4ade80]"
       : t === "UNTRUSTED" || t === "TAINTED"
-        ? "border-[#DC2626]/30 bg-[#DC2626]/12 text-[#b91c1c] dark:text-[#f87171]"
-        : "border-[#D97706]/30 bg-[#D97706]/12 text-[#b45309] dark:text-[#fbbf24]";
+        ? "border-[#FECACA] bg-[#FEF2F2] text-[#C62828] dark:bg-[#C62828]/18 dark:text-[#fca5a5]"
+        : "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] dark:bg-[#D97706]/15 dark:text-[#fbbf24]";
 
   return (
     <span
@@ -206,26 +206,26 @@ export function Button({
 }) {
   const variants: Record<string, string> = {
     primary:
-      "bg-[#356DF3] text-white hover:bg-[#2858d6] border border-transparent shadow-sm",
+      "bg-[#C62828] text-white hover:bg-[#991B1B] border border-transparent shadow-sm",
     secondary:
-      "bg-surface text-foreground hover:bg-surface-subtle border border-border",
+      "bg-surface text-foreground hover:bg-surface-subtle border border-border-strong shadow-sm",
     danger:
-      "bg-[#DC2626] text-white hover:bg-[#b91c1c] border border-transparent shadow-sm",
+      "bg-[#991B1B] text-white hover:bg-[#7F1D1D] border border-transparent shadow-sm",
     success:
-      "bg-[#16A34A] text-white hover:bg-[#15803d] border border-transparent shadow-sm",
+      "bg-[#15803D] text-white hover:bg-[#166534] border border-transparent shadow-sm",
     ghost:
       "bg-transparent text-muted hover:text-foreground hover:bg-surface-subtle border border-transparent",
   };
   const sizes: Record<string, string> = {
-    sm: "h-8 px-3 text-xs rounded-md",
-    md: "h-9 px-3.5 text-xs rounded-md",
+    sm: "h-8 px-3 text-xs rounded-lg",
+    md: "h-9 px-4 text-xs rounded-lg",
   };
 
   return (
     <button
       disabled={disabled || loading}
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#356DF3] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap",
+        "inline-flex items-center justify-center gap-1.5 font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C62828] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap",
         variants[variant],
         sizes[size],
         className
@@ -264,7 +264,7 @@ export function CopyButton({
     <Button type="button" variant="secondary" size="sm" onClick={handleCopy}>
       {copied ? (
         <>
-          <Check className="h-3.5 w-3.5 text-[#16A34A]" />
+          <Check className="h-3.5 w-3.5 text-[#15803D]" />
           <span>Copied</span>
         </>
       ) : (
@@ -309,7 +309,7 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
@@ -389,7 +389,7 @@ export function EmptyState({
   return (
     <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
       {icon && (
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-surface-subtle text-[#356DF3] dark:text-[#17C8D4]">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-[#C62828] dark:border-[#EF4444]/30 dark:bg-[#C62828]/15 dark:text-[#fca5a5]">
           {icon}
         </div>
       )}

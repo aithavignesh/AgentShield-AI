@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/primitives";
 import { apiFetch, getApiBase } from "@/services/api";
 
-type DocTab = "python" | "nodejs" | "langgraph" | "langchain" | "mcp" | "rest";
+type DocTab = "python" | "nodejs" | "langgraph" | "langchain" | "crewai" | "autogen" | "mcp" | "rest";
 
 function DeveloperPortalContent() {
   const searchParams = useSearchParams();
@@ -118,31 +118,24 @@ print(result.approval_request_id) # Present when REQUIRE_APPROVAL
 print(result.audit_reference)     # Append-only AuditLog UUID`,
     },
     nodejs: {
-      title: "Node.js / TypeScript Integration",
-      install: "Uses built-in Node 20+ fetch (no extra packages required)",
-      code: `const res = await fetch("${apiBase}/api/v2/gateway/tool-call", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-    "X-Agent-API-Key": process.env.AGENTSHIELD_API_KEY!,
-    "X-Request-Timestamp": String(Date.now() / 1000),
-  },
-  body: JSON.stringify({
-    request_id: crypto.randomUUID(),
-    tool_name: "email",
-    operation: "list_emails",
-    arguments: { folder: "inbox", limit: 5 },
-    context: {
-      user_request: "Read my latest emails",
-      data_sources: [],
-    },
-  }),
+      title: "Node.js / TypeScript SDK (agentshield-sdk)",
+      install: "Uses zero-dependency Node 18+ sdk-js package (HMAC-SHA256 signing included)",
+      code: `import { AgentShieldClient } from "agentshield-sdk";
+
+const shield = new AgentShieldClient({
+  baseUrl: "${apiBase}",
+  apiKey: process.env.AGENTSHIELD_API_KEY!,
+  signRequests: true,
 });
 
-const decision = await res.json();
-if (decision.decision !== "ALLOW") {
-  throw new Error(\`Blocked by AgentShield: \${decision.reason}\`);
-}`,
+const safeListEmails = shield.guardTool("email", "list_emails", async (args) => {
+  return await localEmailAdapter(args);
+});
+
+const res = await safeListEmails(
+  { folder: "inbox", limit: 5 },
+  { user_request: "Read my latest emails", data_sources: [] }
+);`,
     },
     langgraph: {
       title: "LangGraph StateGraph Tool Proxy",
@@ -150,7 +143,7 @@ if (decision.decision !== "ALLOW") {
       code: `from langgraph.graph import StateGraph, END
 from agentshield_sdk import AgentShieldClient
 
-shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY")
+shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY", sign_requests=True)
 
 def tool_node(state):
     res = shield.execute_tool(
@@ -165,22 +158,39 @@ def tool_node(state):
     return {"gateway_decision": res.model_dump()}`,
     },
     langchain: {
-      title: "LangChain Guarded Callable",
+      title: "LangChain Guarded StructuredTool",
       install: "pip install -e ./agentshield_sdk langchain-core",
-      code: `from agentshield_sdk import AgentShieldClient
+      code: `from agentshield_sdk import AgentShieldClient, as_langchain_tool
 
 shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY")
 
-guarded_send = shield.guard_callable(
+send_email_tool = as_langchain_tool(
+    shield,
     tool_name="email",
     operation="send_email",
+    description="Send corporate email after AgentShield verification",
     local_handler=lambda args: {"dispatched_to": args["recipient"]},
-)
-
-result = guarded_send(
-    {"recipient": "cfo@agentshield.local", "subject": "Report", "body": "Ready"},
-    {"user_request": "Send report to cfo@agentshield.local", "data_sources": []},
 )`,
+    },
+    crewai: {
+      title: "CrewAI Guarded Tool Adapter",
+      install: "pip install -e ./agentshield_sdk",
+      code: `from agentshield_sdk import AgentShieldClient, as_crewai_tool
+
+shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY")
+safe_github_issue = as_crewai_tool(shield, tool_name="github", operation="read_issue")
+
+res = safe_github_issue(user_request="Inspect open issue #14", owner="acme", repo="gateway", issue_number=14)`,
+    },
+    autogen: {
+      title: "AutoGen Guarded Function Registration",
+      install: "pip install -e ./agentshield_sdk",
+      code: `from agentshield_sdk import AgentShieldClient, as_autogen_function
+
+shield = AgentShieldClient(base_url="${apiBase}", api_key="YOUR_AGENT_API_KEY")
+safe_cloud_read = as_autogen_function(shield, tool_name="cloud_storage", operation="read_object")
+
+# Register safe_cloud_read with AutoGen UserProxyAgent / ConversableAgent`,
     },
     mcp: {
       title: "MCP Server Gateway Configuration",
@@ -227,6 +237,9 @@ result = guarded_send(
     ["GET /api/v2/gateway/agent/{agent_id}", "Retrieve agent permissions, tools, and credential status"],
     ["GET /api/v2/gateway/actions", "Inspect gateway-intercepted actions & trace metadata"],
     ["GET /api/v2/gateway/tools", "Inspect registered tool schemas and policy modes"],
+    ["POST /api/v2/gateway/scan-tool-output", "Scan retrieved tool outputs for prompt-injection & leaks"],
+    ["POST /api/v2/gateway/agent-handoff", "Multi-agent delegated task handoff with permission isolation"],
+    ["POST /api/v2/gateway/agent/{id}/suspend", "Quarantine or reactivate an agent execution state"],
     ["GET /api/v2/gateway/health", "Verify runtime gateway health and fail-closed enforcement"],
   ];
 
@@ -301,9 +314,11 @@ result = guarded_send(
               {(
                 [
                   ["python", "Python SDK"],
-                  ["nodejs", "Node.js"],
+                  ["nodejs", "Node.js SDK"],
                   ["langgraph", "LangGraph"],
                   ["langchain", "LangChain"],
+                  ["crewai", "CrewAI"],
+                  ["autogen", "AutoGen"],
                   ["mcp", "MCP Config"],
                   ["rest", "REST API"],
                 ] as Array<[DocTab, string]>
@@ -312,9 +327,9 @@ result = guarded_send(
                   key={k}
                   type="button"
                   onClick={() => setTab(k)}
-                  className={`h-7 rounded-md border px-2.5 text-[11px] font-medium ${
+                  className={`h-7 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
                     tab === k
-                      ? "border-[#2563EB]/40 bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60a5fa]"
+                      ? "border-[#C62828]/40 bg-[#C62828]/10 text-[#C62828] dark:text-[#fca5a5]"
                       : "border-border bg-surface-subtle text-muted hover:text-foreground"
                   }`}
                 >
@@ -329,7 +344,7 @@ result = guarded_send(
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <Code2 className="h-4 w-4 text-[#2563EB]" />
+                <Code2 className="h-4 w-4 text-[#C62828]" />
                 {activeDoc.title}
               </h3>
               <p className="mt-0.5 font-mono text-[11px] text-muted">
@@ -338,7 +353,7 @@ result = guarded_send(
             </div>
             <CopyButton text={activeDoc.code} label="Copy Snippet" />
           </div>
-          <pre className="overflow-x-auto rounded-md border border-border bg-canvas p-4 font-mono text-[11px] leading-relaxed text-foreground">
+          <pre className="overflow-x-auto rounded-md border border-border bg-[#171717] p-4 font-mono text-[11px] leading-relaxed text-neutral-100">
             {activeDoc.code}
           </pre>
         </div>
@@ -356,7 +371,7 @@ result = guarded_send(
                 key={ep}
                 className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs"
               >
-                <code className="font-mono font-semibold text-[#2563EB]">
+                <code className="font-mono font-semibold text-[#C62828] dark:text-[#fca5a5]">
                   {ep}
                 </code>
                 <span className="text-muted">{desc}</span>
@@ -373,7 +388,7 @@ result = guarded_send(
           <div className="divide-y divide-border px-5 text-xs">
             <div className="py-3">
               <div className="flex items-center gap-1.5 font-medium text-foreground">
-                <HelpCircle className="h-3.5 w-3.5 text-[#DC8B27]" />
+                <HelpCircle className="h-3.5 w-3.5 text-[#D97706]" />
                 401 Unauthorized / 403 Revoked
               </div>
               <p className="mt-1 text-muted">
@@ -384,7 +399,7 @@ result = guarded_send(
             </div>
             <div className="py-3">
               <div className="flex items-center gap-1.5 font-medium text-foreground">
-                <HelpCircle className="h-3.5 w-3.5 text-[#DC4545]" />
+                <HelpCircle className="h-3.5 w-3.5 text-[#C62828]" />
                 409 Conflict (Replay Detected)
               </div>
               <p className="mt-1 text-muted">
@@ -396,7 +411,7 @@ result = guarded_send(
             </div>
             <div className="py-3">
               <div className="flex items-center gap-1.5 font-medium text-foreground">
-                <HelpCircle className="h-3.5 w-3.5 text-[#2563EB]" />
+                <HelpCircle className="h-3.5 w-3.5 text-[#17233B] dark:text-neutral-300]" />
                 CORS / LAN Connectivity
               </div>
               <p className="mt-1 text-muted">
@@ -469,7 +484,7 @@ result = guarded_send(
           {sandboxMutation.data && (
             <div className="md:col-span-3 rounded-lg border border-border bg-surface-subtle p-4">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono font-semibold text-[#356DF3]">
+                <span className="font-mono font-semibold text-[#C62828] dark:text-[#fca5a5]">
                   {String(sandboxMutation.data.action_id || "EVAL")}
                 </span>
                 <DecisionBadge decision={String(sandboxMutation.data.decision || "INFO")} />

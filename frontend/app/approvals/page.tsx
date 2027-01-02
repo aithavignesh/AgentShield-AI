@@ -1,269 +1,539 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Check, CheckSquare, ShieldOff, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  BellRing,
+  CheckCircle2,
+  Clock,
+  ShieldAlert,
+  UserCheck,
+  XCircle,
+} from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import {
   Button,
   Card,
-  ConfirmDialog,
   DecisionBadge,
-  EmptyState,
-  RedactedText,
+  MetricTile,
+  SectionHeader,
 } from "@/components/ui/primitives";
+import {
+  AccessDeniedState,
+  DataColumn,
+  DataTable,
+  ErrorState,
+  FilterToolbar,
+  PageTabs,
+  hasUserPermission,
+  readStoredUser,
+} from "@/components/soc";
 import { apiFetch } from "@/services/api";
-import { ApprovalItem } from "@/types";
+import { useToast } from "@/components/ui/ToastProvider";
+import { ApprovalItem, User } from "@/types";
+
+type ApprovalTab = "pending" | "history" | "delegation";
+
+interface OrgEmployeeItem {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+}
 
 export default function ApprovalsPage() {
-  const [statusFilter, setStatusFilter] = useState<string>("");
-  const [comments, setComments] = useState<Record<string, string>>({});
-  const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
-  const [confirmTarget, setConfirmTarget] = useState<{
-    id: string;
-    action: "reject" | "revoke";
-    label: string;
-  } | null>(null);
+  const { toast } = useToast();
+  const [tab, setTab] = useState<ApprovalTab>("pending");
+  const [user, setUser] = useState<User | null>(null);
+  const [search, setSearch] = useState("");
+  const [commentById, setCommentById] = useState<Record<string, string>>({});
+  const [delegateTargetById, setDelegateTargetById] = useState<Record<string, string>>({});
 
-  const approvalsQuery = useQuery<{ items: ApprovalItem[] }>({
-    queryKey: ["approvals", statusFilter],
-    queryFn: () =>
-      apiFetch(
-        `/api/approvals${statusFilter ? `?status=${statusFilter}` : ""}`
-      ),
+  useEffect(() => {
+    setUser(readStoredUser());
+  }, []);
+
+  const canApprove = hasUserPermission(user, "can_approve_actions");
+
+  const approvalsQuery = useQuery<{ total: number; items: ApprovalItem[] }>({
+    queryKey: ["approvals-all"],
+    queryFn: () => apiFetch("/api/approvals?limit=100"),
+    refetchInterval: 10_000,
   });
 
-  const decideMutation = useMutation({
+  const employeesQuery = useQuery<{ items: OrgEmployeeItem[] }>({
+    queryKey: ["approvals-org-employees"],
+    queryFn: () => apiFetch("/api/org/employees"),
+  });
+
+  const actionMutation = useMutation({
     mutationFn: ({
       id,
       action,
-      comment,
+      body,
     }: {
       id: string;
-      action: "approve" | "reject" | "revoke";
-      comment: string;
+      action: "approve" | "reject" | "revoke" | "escalate" | "cancel" | "delegate";
+      body: Record<string, unknown>;
     }) =>
       apiFetch(`/api/approvals/${id}/${action}`, {
         method: "POST",
-        body: JSON.stringify({ comment }),
+        body: JSON.stringify(body),
       }),
-    onSuccess: (_data, vars) => {
-      setBanner({
-        ok: true,
-        text:
-          vars.action === "approve"
-            ? "Action approved, payload hash verified, and executed in simulator."
-            : `Approval request ${vars.action}ed.`,
+    onSuccess: (_, vars) => {
+      toast({
+        title: `Approval ${vars.action} completed`,
+        description: "Deterministic decision bound to payload hash and recorded in audit log.",
+        kind: "success",
       });
-      setConfirmTarget(null);
       approvalsQuery.refetch();
     },
     onError: (err) => {
-      setBanner({ ok: false, text: (err as Error).message });
-      setConfirmTarget(null);
+      toast({
+        title: "Approval action denied",
+        description: (err as Error).message,
+        kind: "error",
+      });
     },
   });
 
+  const reminderMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{ reminders_sent?: number; escalated?: number }>("/api/approvals/process-reminders", {
+        method: "POST",
+      }),
+    onSuccess: (res) => {
+      toast({
+        title: "SLA reminders processed",
+        description: `Sent ${res.reminders_sent ?? 0} reminders · Escalated ${res.escalated ?? 0}.`,
+        kind: "success",
+      });
+      approvalsQuery.refetch();
+    },
+    onError: (err) => {
+      toast({
+        title: "Reminder processing failed",
+        description: (err as Error).message,
+        kind: "error",
+      });
+    },
+  });
+
+  const items = approvalsQuery.data?.items || [];
+  const pendingItems = items.filter((a) => a.status === "PENDING");
+  const historyItems = items.filter((a) => a.status !== "PENDING");
+
+  const filterRows = (list: ApprovalItem[]) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (a) =>
+        (a.action_code || "").toLowerCase().includes(q) ||
+        (a.tool_name || "").toLowerCase().includes(q) ||
+        (a.operation || "").toLowerCase().includes(q) ||
+        (a.destination || "").toLowerCase().includes(q) ||
+        (a.reason || "").toLowerCase().includes(q)
+    );
+  };
+
+  const approvers = (employeesQuery.data?.items || []).filter(
+    (e) => e.is_active && e.email !== user?.email
+  );
+
+  const historyColumns: Array<DataColumn<ApprovalItem>> = [
+    {
+      key: "action",
+      header: "Action / Tool",
+      sortValue: (r) => r.action_code || "",
+      render: (r) => (
+        <div>
+          <p className="font-mono text-xs font-semibold text-foreground">
+            {r.action_code || r.id.slice(0, 8)}
+          </p>
+          <p className="font-mono text-[11px] text-muted">
+            {r.tool_name}.{r.operation}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: "status",
+      header: "Status",
+      sortValue: (r) => r.status,
+      render: (r) => <DecisionBadge decision={r.status} />,
+    },
+    {
+      key: "risk",
+      header: "Risk",
+      sortValue: (r) => r.risk_level || "LOW",
+      render: (r) =>
+        r.risk_level ? <DecisionBadge decision={r.risk_level} /> : <span className="text-muted">—</span>,
+    },
+    {
+      key: "dest",
+      header: "Destination",
+      render: (r) => (
+        <span className="font-mono text-[11px] text-foreground">
+          {r.destination || "Internal"}
+        </span>
+      ),
+    },
+    {
+      key: "exec",
+      header: "Execution",
+      render: (r) => (
+        <span className="font-mono text-[11px] text-muted">
+          {r.executed ? "EXECUTED" : r.execution_status || "NOT_EXECUTED"}
+        </span>
+      ),
+    },
+    {
+      key: "decision",
+      header: "Review Decision",
+      render: (r) => (
+        <div className="max-w-[240px]">
+          <p className="truncate text-[11px] text-foreground">
+            {r.decision_record?.comment || r.reason}
+          </p>
+          {r.decision_record?.decided_at && (
+            <p className="font-mono text-[10px] text-subtle">
+              {new Date(r.decision_record.decided_at).toLocaleString()}
+            </p>
+          )}
+        </div>
+      ),
+    },
+  ];
+
   return (
     <AppShell
-      title="Approval Center"
-      subtitle="Human-in-the-loop review bound to exact SHA-256 payload hash, agent identity, policy version, and TTL"
+      title="Human Approval Center"
+      subtitle="Payload-bound human authorization, manager routing, delegation, escalation, and cryptographic hash validation"
+      actions={
+        canApprove ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={reminderMutation.isPending}
+            onClick={() => reminderMutation.mutate()}
+          >
+            <BellRing className="h-3.5 w-3.5" />
+            Process SLA Reminders
+          </Button>
+        ) : undefined
+      }
     >
-      <div className="mb-5 flex flex-wrap gap-1.5">
-        {["", "PENDING", "APPROVED", "REJECTED", "INVALIDATED", "EXPIRED", "REVOKED"].map(
-          (st) => (
-            <button
-              key={st || "ALL"}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`h-8 rounded-md border px-3 text-xs font-medium ${
-                statusFilter === st
-                  ? "border-[#2563EB]/40 bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60a5fa]"
-                  : "border-border bg-surface text-muted hover:text-foreground"
-              }`}
-            >
-              {st || "All Requests"}
-            </button>
-          )
-        )}
-      </div>
-
-      {banner && (
-        <div
-          className={`mb-5 rounded-md border px-4 py-2.5 text-xs ${
-            banner.ok
-              ? "border-[#16A34A]/30 bg-[#16A34A]/10 text-[#16A34A] dark:text-[#4ade80]"
-              : "border-[#DC4545]/30 bg-[#DC4545]/10 text-[#DC4545] dark:text-[#f87171]"
-          }`}
-        >
-          {banner.text}
+      {approvalsQuery.isError && (
+        <div className="mb-5">
+          <ErrorState
+            message={(approvalsQuery.error as Error)?.message || "Failed to load approval requests."}
+            onRetry={() => approvalsQuery.refetch()}
+          />
         </div>
       )}
 
-      <div className="space-y-4">
-        {approvalsQuery.isLoading ? (
-          <Card className="p-6 text-xs text-muted">
-            Loading approval queue...
-          </Card>
-        ) : approvalsQuery.isError ? (
-          <Card className="p-6 text-xs text-[#DC4545] dark:text-[#f87171]">
-            Failed to load approval requests:{" "}
-            {(approvalsQuery.error as Error).message}
-          </Card>
-        ) : approvalsQuery.data?.items?.length ? (
-          approvalsQuery.data.items.map((item) => (
-            <Card key={item.id} className="p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-[#2563EB]">
-                      {item.action_code}
-                    </span>
-                    <span className="font-mono text-xs font-semibold text-foreground">
-                      {item.tool_name}.{item.operation}
-                    </span>
-                    <DecisionBadge decision={item.status} />
-                    <span className="rounded border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                      Policy v{item.policy_version}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-xs text-muted">{item.reason}</p>
-                </div>
-                <span className="font-mono text-[11px] text-subtle">
-                  SHA-256: {item.payload_hash.slice(0, 14)}…
-                </span>
-              </div>
+      {!canApprove && (
+        <div className="mb-5">
+          <AccessDeniedState
+            permission="can_approve_actions"
+            feature="Submitting approve, reject, delegate, or escalate decisions requires approval authorization. Self-approval is deterministically blocked."
+          />
+        </div>
+      )}
 
-              <div className="mt-4 grid gap-3 text-xs md:grid-cols-3">
-                <div className="rounded-md border border-border bg-surface-subtle p-3">
-                  <span className="font-medium text-foreground">
-                    Origin &amp; Destination
-                  </span>
-                  <p className="mt-1 text-muted">Origin: {item.origin_source_type}</p>
-                  <p className="mt-0.5 text-muted">
-                    Destination: {item.destination || "Internal / N/A"}
-                  </p>
-                </div>
-                <div className="rounded-md border border-border bg-surface-subtle p-3">
-                  <span className="font-medium text-foreground">Action Payload</span>
-                  <div className="mt-1 overflow-x-auto font-mono text-[11px] text-foreground">
-                    <RedactedText text={JSON.stringify(item.arguments)} />
-                  </div>
-                </div>
-                <div className="rounded-md border border-border bg-surface-subtle p-3">
-                  <span className="font-medium text-foreground">Execution State</span>
-                  <p className="mt-1 text-muted">Status: {item.execution_status}</p>
-                  <p className="mt-0.5 text-muted">
-                    Executed: {item.executed ? "YES (Simulated)" : "NO"}
-                  </p>
-                </div>
-              </div>
-
-              {item.status === "PENDING" ? (
-                <div className="mt-4 flex flex-wrap items-center gap-2.5 border-t border-border pt-4">
-                  <input
-                    type="text"
-                    placeholder="Reviewer justification (optional)..."
-                    value={comments[item.id] || ""}
-                    onChange={(e) =>
-                      setComments((prev) => ({
-                        ...prev,
-                        [item.id]: e.target.value,
-                      }))
-                    }
-                    className="h-9 flex-1 min-w-[220px] rounded-md border border-border bg-surface-subtle px-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
-                  />
-                  <Button
-                    variant="success"
-                    size="sm"
-                    loading={decideMutation.isPending}
-                    onClick={() =>
-                      decideMutation.mutate({
-                        id: item.id,
-                        action: "approve",
-                        comment: comments[item.id] || "",
-                      })
-                    }
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Approve &amp; Execute
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    onClick={() =>
-                      setConfirmTarget({
-                        id: item.id,
-                        action: "reject",
-                        label: `${item.action_code} (${item.tool_name}.${item.operation})`,
-                      })
-                    }
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    Reject
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() =>
-                      setConfirmTarget({
-                        id: item.id,
-                        action: "revoke",
-                        label: `${item.action_code} (${item.tool_name}.${item.operation})`,
-                      })
-                    }
-                  >
-                    <ShieldOff className="h-3.5 w-3.5" />
-                    Revoke
-                  </Button>
-                </div>
-              ) : (
-                item.decision_record && (
-                  <div className="mt-3 rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs text-muted">
-                    Reviewed as{" "}
-                    <strong className="text-foreground">
-                      {item.decision_record.decision}
-                    </strong>
-                    {item.decision_record.comment
-                      ? ` — "${item.decision_record.comment}"`
-                      : ""}
-                  </div>
-                )
-              )}
-            </Card>
-          ))
-        ) : (
-          <Card>
-            <EmptyState
-              icon={<CheckSquare className="h-5 w-5" />}
-              title="No approval requests found"
-              description="Ask the AI Agent to send an internal email to cfo@agentshield.local to test the approval queue."
-            />
-          </Card>
-        )}
+      <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricTile
+          label="Pending Approvals"
+          value={pendingItems.length}
+          icon={<Clock className="h-4 w-4" />}
+          tone={pendingItems.length > 0 ? "warning" : "neutral"}
+        />
+        <MetricTile
+          label="Approved & Executed"
+          value={items.filter((a) => a.status === "APPROVED").length}
+          icon={<CheckCircle2 className="h-4 w-4" />}
+          tone="success"
+        />
+        <MetricTile
+          label="Rejected / Revoked"
+          value={items.filter((a) => ["REJECTED", "REVOKED", "CANCELLED"].includes(a.status)).length}
+          icon={<XCircle className="h-4 w-4" />}
+          tone="danger"
+        />
+        <MetricTile
+          label="SLA Escalated"
+          value={items.filter((a) => Boolean(a.escalation_approver_id)).length}
+          icon={<ArrowUpRight className="h-4 w-4" />}
+          tone="primary"
+        />
       </div>
 
-      <ConfirmDialog
-        open={Boolean(confirmTarget)}
-        title={
-          confirmTarget?.action === "revoke"
-            ? `Revoke ${confirmTarget.label}?`
-            : `Reject ${confirmTarget?.label}?`
-        }
-        description="This action will remain blocked and will not execute in the tool simulator."
-        confirmLabel={confirmTarget?.action === "revoke" ? "Revoke" : "Reject"}
-        variant="danger"
-        loading={decideMutation.isPending}
-        onCancel={() => setConfirmTarget(null)}
-        onConfirm={() => {
-          if (!confirmTarget) return;
-          decideMutation.mutate({
-            id: confirmTarget.id,
-            action: confirmTarget.action,
-            comment: comments[confirmTarget.id] || "",
-          });
-        }}
+      <PageTabs
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          { key: "pending", label: "Pending Queue", badge: pendingItems.length, icon: Clock },
+          { key: "history", label: "Approval History", badge: historyItems.length, icon: CheckCircle2 },
+          { key: "delegation", label: "Delegation & Escalation", badge: pendingItems.length, icon: UserCheck },
+        ]}
       />
+
+      <FilterToolbar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Filter approvals by action code, tool, destination, or reason..."
+        hasActiveFilters={Boolean(search)}
+        onClear={() => setSearch("")}
+      />
+
+      {tab === "pending" && (
+        <div className="space-y-4">
+          {filterRows(pendingItems).length ? (
+            filterRows(pendingItems).map((req) => {
+              const comment = commentById[req.id] || "";
+              return (
+                <Card key={req.id} className="p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-[#C62828] dark:text-[#fca5a5]">
+                          {req.action_code || req.id.slice(0, 8)}
+                        </span>
+                        <DecisionBadge decision={req.status} />
+                        {req.risk_level && <DecisionBadge decision={req.risk_level} />}
+                        <span className="rounded border border-border bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-foreground">
+                          {req.tool_name}.{req.operation}
+                        </span>
+                        {typeof req.amount_usd === "number" && req.amount_usd > 0 && (
+                          <span className="rounded border border-[#D97706]/30 bg-[#D97706]/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#D97706]">
+                            ${req.amount_usd.toLocaleString()} USD · L{req.current_level ?? 1}/
+                            {req.required_levels ?? 1}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs font-medium text-foreground">{req.reason}</p>
+                      <div className="grid gap-2 text-[11px] text-muted sm:grid-cols-3">
+                        <div>
+                          <span className="text-subtle">Destination: </span>
+                          <span className="font-mono text-foreground">{req.destination || "Internal"}</span>
+                        </div>
+                        <div>
+                          <span className="text-subtle">Assigned Approver: </span>
+                          <span className="font-mono text-foreground">
+                            {req.assigned_approver_email || "Manager Queue"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-subtle">Payload Hash: </span>
+                          <span className="font-mono text-foreground">
+                            {req.payload_hash ? `${req.payload_hash.slice(0, 14)}…` : "bound"} (v{req.policy_version ?? 1})
+                          </span>
+                        </div>
+                      </div>
+                      {req.routing_reason && (
+                        <p className="text-[11px] text-muted">
+                          <span className="font-semibold text-foreground">Routing: </span>
+                          {req.routing_reason}
+                        </p>
+                      )}
+                      {req.sensitive_summary && req.sensitive_summary.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <ShieldAlert className="h-3.5 w-3.5 text-[#D97706]" />
+                          {req.sensitive_summary.map((s, idx) => {
+                            const label =
+                              typeof s === "string"
+                                ? s
+                                : String((s as Record<string, unknown>).type || JSON.stringify(s));
+                            return (
+                              <span
+                                key={`${label}-${idx}`}
+                                className="rounded border border-[#D97706]/30 bg-[#D97706]/10 px-2 py-0.5 font-mono text-[10px] text-[#D97706]"
+                              >
+                                {label}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex w-full flex-col gap-2 sm:w-72">
+                      <input
+                        type="text"
+                        disabled={!canApprove}
+                        placeholder="Reviewer justification note..."
+                        value={comment}
+                        onChange={(e) =>
+                          setCommentById((prev) => ({ ...prev, [req.id]: e.target.value }))
+                        }
+                        className="h-8 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground disabled:opacity-60"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          disabled={!canApprove}
+                          loading={actionMutation.isPending}
+                          onClick={() =>
+                            actionMutation.mutate({
+                              id: req.id,
+                              action: "approve",
+                              body: { comment: comment || "Approved by security reviewer" },
+                            })
+                          }
+                        >
+                          Approve &amp; Execute
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={!canApprove}
+                          loading={actionMutation.isPending}
+                          onClick={() =>
+                            actionMutation.mutate({
+                              id: req.id,
+                              action: "reject",
+                              body: { comment: comment || "Rejected by reviewer" },
+                            })
+                          }
+                        >
+                          Reject
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={actionMutation.isPending}
+                          onClick={() =>
+                            actionMutation.mutate({
+                              id: req.id,
+                              action: "cancel",
+                              body: { reason: comment || "Cancelled by requester" },
+                            })
+                          }
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+              );
+            })
+          ) : (
+            <Card className="p-8 text-center">
+              <p className="text-sm font-medium text-foreground">No pending human approvals</p>
+              <p className="mt-1 text-xs text-muted">
+                Actions classified as REQUIRE_APPROVAL halt execution until explicitly reviewed here.
+              </p>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {tab === "history" && (
+        <DataTable
+          rows={filterRows(historyItems)}
+          columns={historyColumns}
+          rowKey={(r) => r.id}
+          loading={approvalsQuery.isLoading}
+          pageSize={12}
+          emptyTitle="No completed approval decisions yet"
+          emptyDescription="Approved, rejected, revoked, or cancelled requests appear here with payload hash bindings."
+        />
+      )}
+
+      {tab === "delegation" && (
+        <Card>
+          <SectionHeader
+            title="Delegate or Escalate Pending Approvals"
+            description="Reassign review authority to another active tenant member or escalate up the reporting chain"
+          />
+          <div className="divide-y divide-border">
+            {filterRows(pendingItems).length ? (
+              filterRows(pendingItems).map((req) => (
+                <div
+                  key={req.id}
+                  className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-foreground">
+                        {req.action_code || req.id.slice(0, 8)}
+                      </span>
+                      <DecisionBadge decision={req.status} />
+                      <span className="font-mono text-[11px] text-muted">
+                        {req.tool_name}.{req.operation}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-muted">
+                      Assigned: {req.assigned_approver_email || "Manager Queue"} · Reminders:{" "}
+                      {req.reminder_count ?? 0}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Delegate target"
+                      disabled={!canApprove}
+                      value={delegateTargetById[req.id] || ""}
+                      onChange={(e) =>
+                        setDelegateTargetById((prev) => ({ ...prev, [req.id]: e.target.value }))
+                      }
+                      className="h-8 rounded-md border border-border bg-surface-subtle px-2.5 text-xs text-foreground"
+                    >
+                      <option value="">Select delegate approver...</option>
+                      {approvers.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.full_name} ({emp.role})
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!canApprove || !delegateTargetById[req.id]}
+                      loading={actionMutation.isPending}
+                      onClick={() =>
+                        actionMutation.mutate({
+                          id: req.id,
+                          action: "delegate",
+                          body: {
+                            delegate_to_user_id: delegateTargetById[req.id],
+                            reason: "Delegated from Approval Center",
+                          },
+                        })
+                      }
+                    >
+                      Delegate
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!canApprove}
+                      loading={actionMutation.isPending}
+                      onClick={() =>
+                        actionMutation.mutate({
+                          id: req.id,
+                          action: "escalate",
+                          body: { reason: "Manual SLA escalation" },
+                        })
+                      }
+                    >
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                      Escalate
+                    </Button>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="p-8 text-center text-xs text-muted">
+                No pending approval requests available for delegation or escalation.
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
     </AppShell>
   );
 }

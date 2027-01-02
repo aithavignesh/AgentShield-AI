@@ -13,9 +13,12 @@ from app.api import (
     attacks,
     audit,
     auth,
+    connectors_platform,
     connectors_v2,
     gateway_v2,
+    mcp_server,
     monitoring_v2,
+    org,
     policies,
     provenance,
     security,
@@ -26,6 +29,7 @@ from app.api.deps import limiter
 from app.core.config import get_settings
 from app.database.session import SessionLocal, engine
 from app.database.seed import seed_all
+from app.database.tenant_rls import system_rls_context
 from app.models import Base
 
 settings = get_settings()
@@ -33,13 +37,16 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Ensure schema exists and demo seed data is loaded on clean local startups
+    settings.validate_production_security()
+    # Ensure schema exists and demo seed data is loaded on non-production startups
     Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        seed_all(db)
-    finally:
-        db.close()
+    if settings.APP_ENV.lower() != "production" or settings.ALLOW_DEMO_SEED_IN_PRODUCTION:
+        db = SessionLocal()
+        try:
+            with system_rls_context(db, reason="startup_seed"):
+                seed_all(db)
+        finally:
+            db.close()
     yield
 
 
@@ -88,11 +95,17 @@ app.add_middleware(
         "Accept",
         "Origin",
         "X-Requested-With",
+        "X-Organization-ID",
         "X-Agent-API-Key",
+        "X-Agent-Token",
         "X-Request-Timestamp",
         "X-Request-Signature",
+        "X-Request-Id",
+        "X-Reauth-Password",
+        "Mcp-Session-Id",
+        "MCP-Protocol-Version",
     ],
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "Mcp-Session-Id", "MCP-Protocol-Version"],
     max_age=600,
 )
 
@@ -113,5 +126,8 @@ app.include_router(audit.router)
 app.include_router(settings_router.router)
 app.include_router(gateway_v2.router)
 app.include_router(connectors_v2.router)
+app.include_router(connectors_platform.router)
+app.include_router(mcp_server.router)
 app.include_router(monitoring_v2.router)
 app.include_router(v3_analytics.router)
+app.include_router(org.router)

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "external-agent-demo"
+version = "1.0.0"
+description = "Standalone LangGraph Productivity AI Agent integrated with AgentShield AI 3.0 Gateway"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn>=0.32.0",
+  "langgraph>=0.2.0",
+  "httpx>=0.27.0",
+  "pydantic>=2.9.0",
+  "pydantic-settings>=2.6.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["agent_app*"]
+exclude = ["tests*", "data*", "static*"]
+
+[tool.setuptools.data-files]
+"share/external-agent-demo/data" = ["data/documents.json", "data/knowledge_base.json"]
+"share/external-agent-demo/static" = ["static/index.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

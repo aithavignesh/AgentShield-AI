@@ -36,10 +36,12 @@ class BaseConnector(ABC):
         default_scopes: list[str],
         default_status: str = "DISCONNECTED",
     ) -> IntegrationConnection:
+        tenant_id = user.active_organization_id
         conn = (
             db.query(IntegrationConnection)
             .filter(
                 IntegrationConnection.user_id == user.id,
+                IntegrationConnection.organization_id == tenant_id,
                 IntegrationConnection.provider == provider,
             )
             .first()
@@ -47,6 +49,7 @@ class BaseConnector(ABC):
         if not conn:
             conn = IntegrationConnection(
                 user_id=user.id,
+                organization_id=tenant_id,
                 provider=provider,
                 display_name=display_name,
                 status=default_status,

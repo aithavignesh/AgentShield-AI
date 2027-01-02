@@ -143,7 +143,7 @@ function TracesContent() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search action code, agent, tool..."
-                className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground focus:border-[#2563EB] focus:outline-none"
+                className="h-9 w-full rounded-md border border-border bg-surface-subtle pl-8 pr-3 text-xs text-foreground focus:border-[#C62828] focus:outline-none"
               />
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -152,9 +152,9 @@ function TracesContent() {
                   key={d || "ALL"}
                   type="button"
                   onClick={() => setDecisionFilter(d)}
-                  className={`h-7 rounded-md border px-2.5 text-[11px] font-medium ${
+                  className={`h-7 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
                     decisionFilter === d
-                      ? "border-[#2563EB]/40 bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60a5fa]"
+                      ? "border-[#C62828]/40 bg-[#C62828]/10 text-[#C62828] dark:text-[#fca5a5]"
                       : "border-border bg-surface-subtle text-muted hover:text-foreground"
                   }`}
                 >
@@ -173,13 +173,13 @@ function TracesContent() {
                   onClick={() => setSelectedId(item.id)}
                   className={`w-full px-4 py-3 text-left transition-colors ${
                     active?.id === item.id
-                      ? "bg-[#2563EB]/10"
+                      ? "bg-[#C62828]/8 shadow-[inset_2px_0_0_0_#C62828]"
                       : "hover:bg-surface-hover"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-semibold text-[#2563EB]">
+                      <span className="font-mono text-xs font-semibold text-[#C62828] dark:text-[#f87171]">
                         {item.action_code}
                       </span>
                       <span className="font-mono text-xs text-foreground">
@@ -218,7 +218,7 @@ function TracesContent() {
                       href={`/provenance?session=${active.session_id}`}
                       className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-subtle px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-surface-hover"
                     >
-                      <GitBranch className="h-3 w-3 text-[#2563EB]" />
+                      <GitBranch className="h-3 w-3 text-[#C62828]" />
                       Provenance
                     </Link>
                   </div>

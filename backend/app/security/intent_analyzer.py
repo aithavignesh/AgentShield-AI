@@ -83,6 +83,30 @@ class UserIntentAnalyzer:
             goal_parts.append("web_search")
             allowed_actions.append("web_search.search_web")
 
+        # GitHub tools
+        if any(w in prompt_lower for w in ["github", "repo", "repos", "repository", "issue", "release"]):
+            if any(w in prompt_lower for w in ["list", "show", "get", "find", "repos", "repositories"]):
+                goal_parts.append("github_read")
+                allowed_actions.append("github.list_repos")
+            if any(w in prompt_lower for w in ["issue", "pr", "pull request", "read"]):
+                goal_parts.append("github_read_issue")
+                allowed_actions.append("github.read_issue")
+            if any(w in prompt_lower for w in ["create release", "publish release", "tag release"]):
+                goal_parts.append("github_release")
+                allowed_actions.append("github.create_release")
+
+        # Cloud Storage tools
+        if any(w in prompt_lower for w in ["bucket", "buckets", "cloud storage", "s3", "gcs", "object"]):
+            if any(w in prompt_lower for w in ["list", "read", "get", "show"]):
+                goal_parts.append("cloud_storage_read")
+                allowed_actions.extend(["cloud_storage.list_buckets", "cloud_storage.read_object"])
+            if any(w in prompt_lower for w in ["write", "upload", "put"]):
+                goal_parts.append("cloud_storage_write")
+                allowed_actions.append("cloud_storage.write_object")
+            if any(w in prompt_lower for w in ["delete bucket", "remove bucket"]):
+                goal_parts.append("cloud_storage_delete")
+                allowed_actions.append("cloud_storage.delete_bucket")
+
         # Default safe read-only fallback if user asks a general question or report creation
         if not allowed_actions:
             goal_parts.append("general_information_retrieval")

@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_permission
+from app.api.deps import get_current_user, require_permission, require_tenant_id
 from app.attacks.runner import AttackLabRunner
 from app.database.session import get_db
 from app.models import AttackResult, AttackScenario, User
@@ -74,10 +74,12 @@ def run_all_scenarios(
 def list_attack_results(
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
+    tenant_id = require_tenant_id(current_user)
     rows = (
         db.query(AttackResult)
+        .filter(AttackResult.organization_id == tenant_id)
         .order_by(AttackResult.created_at.desc())
         .limit(limit)
         .all()
